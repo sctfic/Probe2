@@ -1252,7 +1252,7 @@
         const back = v3norm([m3vec(CM, [0, 0, -1])[0], 0, m3vec(CM, [0, 0, -1])[2]]);
 
         add({
-            id: 'console', name: 'Console 6312', desc: 'Console / récepteur Vantage Pro2 : affiche et archive les mesures de l\'ISS ; mesure elle-même la pression et la T/HR intérieures (BME280).',
+            id: 'console', name: 'Console 6312', desc: 'Console / récepteur Vantage Pro2 : affiche et archive les mesures de l\'ISS ; mesure elle-même la pression et la T/HR intérieures (BME280). Sa batterie de secours prend le relais en cas de coupure de courant pour continuer la collecte.',
             base: [].concat(
                 place([].concat(
                     consoleBody,

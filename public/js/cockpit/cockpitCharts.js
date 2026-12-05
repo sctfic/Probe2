@@ -394,44 +394,62 @@
     }
 
     // =================================================================
-    //  2. CARTE THERMIQUE HEURE × JOUR
+    //  2. CARTE THERMIQUE HEURE × JOUR (OU × SEMAINE)
     // =================================================================
 
+    /** @type {string} couleur des valeurs basses de la carte thermique (cyan sombre, encore visible sur le fond) */
+    const HEAT_LOW = '#135b78';
+    /** @type {string} couleur des valeurs hautes (cyan très clair) */
+    const HEAT_HIGH = '#dcfbff';
+
     /**
-     * Carte thermique : chaque cellule = moyenne du capteur pour une heure d'un jour
-     * (ou d'une semaine si la période dépasse 60 jours). Fait ressortir les cycles journaliers.
+     * Carte thermique : chaque case = moyenne du capteur sur une heure d'un jour, ou, sur les
+     * longues périodes, sur cette heure pendant toute une semaine. Fait ressortir les cycles journaliers.
+     *
+     * Données : une série HORAIRE (voir getHeatSeries dans cockpit.js). L'API horodate chaque
+     * point à la FIN de sa fenêtre d'agrégation (le point de 01:00 est la moyenne de 00:00–01:00) :
+     * un point est donc rangé dans l'heure qui précède son horodatage.
+     *
+     * Couleur : échelle séquentielle d'UNE seule teinte, à luminosité croissante (foncé = faible,
+     * clair = fort), interpolée en Lab pour que la clarté monte régulièrement. Ses bornes sont les
+     * 2e et 98e centiles : une valeur aberrante n'écrase pas le contraste des autres (les valeurs
+     * au-delà prennent la couleur de la borne, la légende l'indique par ≤ / ≥).
      * @param {HTMLElement} el conteneur
-     * @param {{series:Series, domain:Date[]}} m série et période
+     * @param {{series:Series, domain:Date[], weekly:boolean}} m série horaire, bornes [début, fin], une ligne par semaine ?
      * @returns {Chart}
      */
     function heatmap(el, m) {
         /** @type {Series} série */
         const s = m.series;
+        /** @type {number} bornes de la période (ms) : début (minuit) et fin (début de l'heure en cours) */
+        const t0 = m.domain[0].getTime(), t1 = m.domain[1].getTime();
         /** @type {{date:Date,value:number}[]} points de la période */
-        const pts = s.points.filter(function (p) { return p.date >= m.domain[0] && p.date <= m.domain[1]; });
+        const pts = s.points.filter(function (p) { return p.date.getTime() > t0 && p.date.getTime() <= t1; });
         if (pts.length < 4) return empty(el, 'PAS ASSEZ DE DONNÉES');
-        /** @type {boolean} regroupement par semaine (longues périodes) */
-        const weekly = (m.domain[1] - m.domain[0]) > 60 * 864e5;
-        /** @type {function(Date):Date} début de la ligne (jour ou semaine) d'une date */
-        const rowOf = weekly ? d3.timeMonday.floor : d3.timeDay.floor;
-        /** @type {Map<string,{sum:number,n:number,row:Date,hour:number}>} cumul par cellule */
+        /** @type {function(Date):Date} début de la ligne (jour ou semaine) contenant une date */
+        const rowOf = m.weekly ? d3.timeMonday.floor : d3.timeDay.floor;
+        /** @type {Map<string,{sum:number,n:number,row:Date,hour:number}>} cumul par case (clé "ligne|heure") */
         const cells = new Map();
         pts.forEach(function (p) {
+            /** @type {Date} instant à l'intérieur de la fenêtre du point (1 ms avant sa fin) */
+            const t = new Date(p.date.getTime() - 1);
             /** @type {Date} ligne */
-            const r = rowOf(p.date);
-            /** @type {number} heure locale */
-            const hr = p.date.getHours();
-            /** @type {string} clé de cellule */
+            const r = rowOf(t);
+            /** @type {number} heure locale de la fenêtre (0..23) */
+            const hr = t.getHours();
+            /** @type {string} clé de case */
             const k = r.getTime() + '|' + hr;
             /** @type {Object} cumul */
             const c = cells.get(k) || { sum: 0, n: 0, row: r, hour: hr };
             c.sum += p.value; c.n++;
             cells.set(k, c);
         });
-        /** @type {{row:Date,hour:number,v:number}[]} cellules moyennées */
-        const data = Array.from(cells.values()).map(function (c) { return { row: c.row, hour: c.hour, v: c.sum / c.n }; });
-        /** @type {Date[]} lignes triées */
-        const rows = Array.from(new Set(data.map(function (d) { return d.row.getTime(); }))).sort(d3.ascending).map(function (t) { return new Date(t); });
+        /** @type {{row:Date,hour:number,v:number,n:number}[]} cases moyennées */
+        const data = Array.from(cells.values()).map(function (c) { return { row: c.row, hour: c.hour, v: c.sum / c.n, n: c.n }; });
+        /** @type {Date[]} toutes les lignes de la période, y compris celles sans donnée */
+        const rows = (m.weekly ? d3.timeMonday : d3.timeDay).range(m.domain[0], m.domain[1]);
+        /** @type {Map<number,number>} rang de chaque ligne (horodatage → index) */
+        const rowIndex = new Map(rows.map(function (r, i) { return [r.getTime(), i]; }));
         /** @type {Object} cadre SVG */
         const F = frame(el);
         /** @type {Object} marges (légende à droite) */
@@ -441,20 +459,31 @@
         /** @type {Object} échelles de position */
         const x = d3.scaleBand().domain(d3.range(24)).range([0, iw]).padding(0.12);
         const y = d3.scaleBand().domain(rows.map(function (r) { return r.getTime(); })).range([0, ih]).padding(0.12);
-        /** @type {number[]} étendue des valeurs */
-        const ext = d3.extent(data, function (d) { return d.v; });
-        /** @type {Object} échelle de couleur nuit → néon */
-        const color = d3.scaleSequential(d3.interpolateRgbBasis(['#06233a', '#0b5f8a', COL.cyan, COL.amber, COL.magenta])).domain(ext);
+        /** @type {number[]} valeurs triées (centiles) */
+        const sorted = data.map(function (d) { return d.v; }).sort(d3.ascending);
+        /** @type {number} bornes de couleur : 2e et 98e centiles, écartées si toutes les valeurs sont égales */
+        let lo = d3.quantileSorted(sorted, 0.02), hi = d3.quantileSorted(sorted, 0.98);
+        if (!(hi > lo)) { lo -= 0.5; hi += 0.5; }
+        /** @type {Object} couleur : une teinte, clarté croissante */
+        const color = d3.scaleSequential(d3.interpolateLab(HEAT_LOW, HEAT_HIGH)).domain([lo, hi]).clamp(true);
         /** @type {Object} groupe principal */
         const g = F.svg.append('g').attr('transform', 'translate(' + M.l + ',' + M.t + ')');
-        /** @type {Object} cellules */
+        // Grille de fond : toutes les cases de la période, pour que les heures sans mesure se voient
+        g.append('g').selectAll('rect').data(d3.cross(rows, d3.range(24))).join('rect')
+            .attr('x', function (d) { return x(d[1]); }).attr('y', function (d) { return y(d[0].getTime()); })
+            .attr('width', x.bandwidth()).attr('height', y.bandwidth()).attr('rx', Math.min(3, x.bandwidth() / 4))
+            .attr('fill', 'none').attr('stroke', COL.grid).attr('stroke-width', 0.6);
+        /** @type {Object} cases avec mesure */
         const rects = g.selectAll('rect.cell').data(data).join('rect').attr('class', 'cell')
             .attr('x', function (d) { return x(d.hour); }).attr('y', function (d) { return y(d.row.getTime()); })
             .attr('width', x.bandwidth()).attr('height', y.bandwidth()).attr('rx', Math.min(3, x.bandwidth() / 4))
             .attr('fill', function (d) { return color(d.v); })
             .style('transform-box', 'fill-box').style('transform-origin', 'center');
-        rects.append('title').text(function (d) { return (weekly ? 'Semaine du ' : '') + fDay(d.row) + ' · ' + d.hour + ' h : ' + nf(d.v) + ' ' + s.unit; });
-        // Heures en haut, lignes à gauche
+        rects.append('title').text(function (d) {
+            return (m.weekly ? 'Semaine du ' + FR.format('%d %b')(d.row) : fDay(d.row)) + ' · ' + d.hour + ' h – ' + (d.hour + 1) + ' h : ' +
+                nf(d.v) + ' ' + s.unit + (m.weekly ? ' (moyenne de ' + d.n + ' h)' : '');
+        });
+        // Heures en haut (début de chaque case), lignes à gauche
         /** @type {Object} graduations */
         const hx = g.append('g').attr('class', 'cp-axis').selectAll('text').data(d3.range(0, 24, iw > 500 ? 2 : 4)).join('text')
             .attr('x', function (h) { return x(h) + x.bandwidth() / 2; }).attr('y', -8).attr('text-anchor', 'middle').text(function (h) { return h + 'h'; });
@@ -462,27 +491,27 @@
         const every = Math.max(1, Math.ceil(rows.length / Math.max(1, ih / 14)));
         const ry = g.append('g').attr('class', 'cp-axis').selectAll('text').data(rows.filter(function (_, i) { return i % every === 0; })).join('text')
             .attr('x', -8).attr('y', function (r) { return y(r.getTime()) + y.bandwidth() / 2 + 4; }).attr('text-anchor', 'end')
-            .text(function (r) { return weekly ? FR.format('%d %b')(r) : fDay(r); });
-        // Légende verticale de couleurs
+            .text(function (r) { return m.weekly ? FR.format('%d %b')(r) : fDay(r); });
+        // Légende verticale : même dégradé que les cases, bornes signalées si des valeurs les dépassent
         /** @type {string} dégradé de la légende */
         const lgId = nid('lg');
         /** @type {Object} dégradé */
         const lgd = F.defs.append('linearGradient').attr('id', lgId).attr('x1', 0).attr('y1', 1).attr('x2', 0).attr('y2', 0);
-        d3.range(0, 1.01, 0.25).forEach(function (k) { lgd.append('stop').attr('offset', k * 100 + '%').attr('stop-color', color(ext[0] + k * (ext[1] - ext[0]))); });
+        d3.range(0, 1.01, 0.25).forEach(function (k) { lgd.append('stop').attr('offset', k * 100 + '%').attr('stop-color', color(lo + k * (hi - lo))); });
         /** @type {Object} légende */
         const lg = F.svg.append('g').attr('transform', 'translate(' + (F.w - M.r + 18) + ',' + M.t + ')');
         lg.append('rect').attr('width', 10).attr('height', ih).attr('fill', 'url(#' + lgId + ')').attr('stroke', COL.dim);
-        lg.append('text').attr('x', 16).attr('y', 10).attr('fill', COL.text).attr('font-size', 11).text(nf(ext[1]));
-        lg.append('text').attr('x', 16).attr('y', ih).attr('fill', COL.text).attr('font-size', 11).text(nf(ext[0]));
+        lg.append('text').attr('x', 16).attr('y', 10).attr('fill', COL.text).attr('font-size', 11).text((sorted[sorted.length - 1] > hi ? '≥ ' : '') + nf(hi));
+        lg.append('text').attr('x', 16).attr('y', ih).attr('fill', COL.text).attr('font-size', 11).text((sorted[0] < lo ? '≤ ' : '') + nf(lo));
         lg.append('text').attr('x', 16).attr('y', ih / 2 + 4).attr('fill', COL.dim).attr('font-size', 10).text(s.unit);
-        F.svg.append('text').attr('class', 'cp-legend').attr('x', 10).attr('y', 14).attr('fill', COL.cyan)
-            .text(s.label + ' · moyenne par heure et par ' + (weekly ? 'semaine' : 'jour'));
+        F.svg.append('text').attr('class', 'cp-legend').attr('x', 10).attr('y', 14).attr('fill', COL.text)
+            .text(s.label + ' · moyenne par heure et par ' + (m.weekly ? 'semaine' : 'jour'));
 
         return {
             play: function () {
-                // Vague diagonale : chaque cellule s'allume avec un retard (ligne + colonne)
+                // Vague diagonale : chaque case s'allume avec un retard (ligne + colonne)
                 rects.interrupt().style('opacity', 0).style('transform', 'scale(0.2)')
-                    .transition().delay(function (d) { return (d.hour * 22 + rows.findIndex(function (r) { return r.getTime() === d.row.getTime(); }) * 40) % 1400; })
+                    .transition().delay(function (d) { return (d.hour * 22 + (rowIndex.get(d.row.getTime()) || 0) * 40) % 1400; })
                     .duration(500).ease(d3.easeBackOut).style('opacity', 1).style('transform', 'scale(1)');
                 fadeIn(hx, 100, 40);
                 fadeIn(ry, 100, 40);

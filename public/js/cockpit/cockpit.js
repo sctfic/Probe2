@@ -44,16 +44,20 @@
      * le 1er motif qui correspond à une clé capteur l'emporte.
      * @type {Component[]}
      */
+    /** @type {RegExp} capteurs de vent (vitesse, direction, vecteurs Wind / Gust) : pas les trajectoires du Soleil ou de la Lune */
+    const WIND_KEY = /^(speed|direction):|^vector:(wind|gust)/i;
+
     const COMPONENTS = [
         { id: 'sol', name: 'Capteurs de sol', glyph: '▼', parts: ['capsule-sol', 'carte-sol', 'cables-sol', 'station-sol'], focus: 'capsule-sol', match: /soil|leaf/i },
-        { id: 'console', name: 'Console · BME280', glyph: '▣', parts: ['console', 'bme280', 'antenne-console'], focus: 'console', match: /^(pressure:|temperature:in|humidity:in)/i },
+        // « battery » est la tension de la batterie de secours de la CONSOLE (collecte pendant une coupure), pas celle de l'ISS
+        { id: 'console', name: 'Console · BME280 · batterie', glyph: '▣', parts: ['console', 'bme280', 'antenne-console'], focus: 'console', match: /^(pressure:|temperature:in|humidity:in|battery)/i },
         { id: 'sht31', name: 'SHT31 · T / HR ext.', glyph: '◉', parts: ['sht31', /^abri-/], focus: 'sht31', match: /^(temperature|humidity|density):/i },
-        { id: 'anemometre', name: 'Anémomètre 6410', glyph: '✣', parts: ['coupelles', 'tete', 'bras', 'girouette', 'support-anemo', 'etriers-anemo'], focus: 'tete', match: /^(speed|direction|vector):/i },
+        { id: 'anemometre', name: 'Anémomètre 6410', glyph: '✣', parts: ['coupelles', 'tete', 'bras', 'girouette', 'support-anemo', 'etriers-anemo'], focus: 'tete', match: WIND_KEY },
         { id: 'pluviometre', name: 'Pluviomètre', glyph: '☂', parts: ['cone', 'augets', 'support-augets', 'pics', 'corps'], focus: 'augets', match: /^rain:/i },
         { id: 'pyranometre', name: 'Pyranomètre 6450', glyph: '☀', parts: ['pyranometre', 'etagere'], focus: 'pyranometre', match: /^irradiance:/i },
         { id: 'uv', name: 'Capteur UV 6490', glyph: '✺', parts: ['uv'], focus: 'uv', match: /^uv:/i },
-        { id: 'iss', name: 'ISS · SIM & radio', glyph: '⌁', parts: ['sim', 'pcb', 'antenne-iss', 'mat', 'support-iss', 'etriers-iss'], focus: 'sim', match: /batt|volt|signal|rssi/i },
-        { id: 'astres', name: 'Astres (calculés)', glyph: '☾', parts: [], focus: null, match: /^angle:/i },
+        { id: 'iss', name: 'ISS · SIM & radio', glyph: '⌁', parts: ['sim', 'pcb', 'antenne-iss', 'mat', 'support-iss', 'etriers-iss'], focus: 'sim', match: /signal|rssi|^tx/i },
+        { id: 'astres', name: 'Astres (calculés)', glyph: '☾', parts: [], focus: null, match: /^angle:|^vector:(sun|moon)/i },
         { id: 'autres', name: 'Autres mesures', glyph: '◇', parts: [], focus: null, match: /./ }
     ];
 
@@ -110,16 +114,17 @@
      * État de l'application.
      * @type {{data:CockpitData|null, viewer:DavisISS3D|null, deck:SlideDeck|null, compass:Object|null, holo:HoloSpiral|null,
      *         comp:string|null, keys:string[], custom:boolean, period:string, byComp:Object<string,string[]>,
-     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean}}
+     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean, listSig:string}}
      *  holo = fenêtre holographique de la spirale 3D des archives ;
      *  comp = composant sélectionné (null = vue d'ensemble, 'custom' = sélection libre) ; keys = capteurs analysés ;
      *  byComp = capteurs de chaque composant ; series = cache des séries chargées ; lastValues = valeurs affichées (animations) ;
-     *  mute = vrai pendant une sélection 3D faite par programme (rappel onSelect ignoré)
+     *  mute = vrai pendant une sélection 3D faite par programme (rappel onSelect ignoré) ;
+     *  listSig = signature (clés triées) des capteurs affichés dans la liste
      */
     const S = {
         data: null, viewer: null, deck: null, compass: null, holo: null,
         comp: null, keys: [], custom: false, period: '7j', byComp: {},
-        series: new Map(), lastValues: {}, info: null, mute: false
+        series: new Map(), lastValues: {}, info: null, mute: false, listSig: ''
     };
 
     /**
@@ -242,6 +247,35 @@
     }
 
     /**
+     * Série d'un capteur pour la carte thermique : une valeur par heure, sur le passé seulement.
+     * La période est calée sur des limites franches (minuit, ou lundi minuit si les lignes sont
+     * des semaines) et on demande autant de points que d'heures : le serveur moyenne alors
+     * fenêtre par fenêtre d'une heure (intervalle arrondi à 5 min, ici 3 600 s).
+     * Les courbes, elles, ont trop peu de points pour remplir chaque case (ex. 1 point / 12 h sur 1 an).
+     * @param {string} key clé capteur
+     * @returns {{weekly:boolean, domain:Date[], series:Promise<Series>}} lignes par semaine ?, bornes [début, fin], série
+     */
+    function getHeatSeries(key) {
+        /** @type {Object} période */
+        const P = PERIODS[S.period];
+        /** @type {boolean} une ligne par semaine au-delà de 60 jours (sinon une ligne par jour) */
+        const weekly = P.ms > 60 * DAY;
+        /** @type {Date} fin : début de l'heure en cours (dernière heure complète) */
+        const end = d3.timeHour.floor(new Date());
+        /** @type {Date} début : minuit (ou lundi minuit) de la première ligne */
+        const start = (weekly ? d3.timeMonday : d3.timeDay).floor(new Date(end.getTime() - P.ms));
+        /** @type {string} clé de cache */
+        const ck = 'heat|' + key + '|' + S.period;
+        if (!S.series.has(ck)) {
+            /** @type {Promise<Series>} chargement (retiré du cache en cas d'échec) */
+            const p = S.data.series(key, start, end, Math.round((end - start) / 3600000));
+            p.catch(function () { S.series.delete(ck); });
+            S.series.set(ck, p);
+        }
+        return { weekly: weekly, domain: [start, end], series: S.series.get(ck) };
+    }
+
+    /**
      * Période affichée : du début de période jusqu'au dernier point (prévisions comprises) ou maintenant.
      * @param {Series[]} list séries @returns {Date[]} [début, fin]
      */
@@ -332,7 +366,7 @@
     /** Crée la visionneuse 3D et la relie aux sélections. @returns {void} */
     function initViewer() {
         S.viewer = new DavisISS3D($('cp-iss'), {
-            mode: 'hidden', explode: 1, autoRotate: true, focusZoom: true, baseZoom: 1.7,
+            mode: 'wire', explode: 1, autoRotate: true, focusZoom: true, baseZoom: 1.7,   // filaire par défaut (bouton FILAIRE allumé)
             lineColor: '#35d6ff', highlightColor: '#ffb347', bgColor: '#050b12', textColor: '#6fd8ff',
             onHover: function (part) {
                 $('cp-hover').textContent = part ? '▸ ' + part.name : '—';
@@ -446,10 +480,15 @@
     function afterSelect(title, keepId, part) {
         $('cp-deck-title').textContent = title.toUpperCase();
         $('cp-target').textContent = S.comp === null ? 'STATION COMPLÈTE' : title.toUpperCase();
-        document.querySelectorAll('.cp-group').forEach(function (g) { g.classList.toggle('sel', !S.custom && g.dataset.comp === S.comp); });
-        document.querySelectorAll('.cp-tile').forEach(function (t) { t.classList.toggle('sel', S.keys.indexOf(t.dataset.key) >= 0 && (S.custom || S.comp !== null)); });
+        markSelection();
         renderCard(part);
         buildSlides(keepId);
+    }
+
+    /** Surligne dans la liste le groupe et les capteurs sélectionnés. @returns {void} */
+    function markSelection() {
+        document.querySelectorAll('.cp-group').forEach(function (g) { g.classList.toggle('sel', !S.custom && g.dataset.comp === S.comp); });
+        document.querySelectorAll('.cp-tile').forEach(function (t) { t.classList.toggle('sel', S.keys.indexOf(t.dataset.key) >= 0 && (S.custom || S.comp !== null)); });
     }
 
     /**
@@ -464,7 +503,7 @@
         /** @type {string[]} capteurs à historique numérique */
         const num = S.keys.filter(function (k) { return S.data.hasHistory(k); }).slice(0, 6);
         /** @type {boolean} la sélection concerne le vent */
-        const wind = S.keys.some(function (k) { return /^(speed|direction|vector):/i.test(k); });
+        const wind = S.keys.some(function (k) { return WIND_KEY.test(k); });
         /** @type {SlideDef[]} slides */
         const defs = [];
 
@@ -531,11 +570,12 @@
             /** @type {Object|null} lecture du capteur principal */
             const r0 = S.data.reading(num[0]);
             defs.push({
-                id: 'heat:' + num[0], title: 'Carte thermique', sub: (r0 ? r0.label : num[0]) + ' · cycles heure × jour', tag: 'THERMIQUE',
+                id: 'heat:' + num[0], title: 'Carte thermique', tag: 'THERMIQUE',
+                sub: (r0 ? r0.label : num[0]) + ' · moyenne horaire · une ligne par ' + (P.ms > 60 * DAY ? 'semaine' : 'jour') + ' · ' + P.label,
                 render: async function (el) {
-                    /** @type {Series} série */
-                    const s = await getSeries(num[0]);
-                    return CockpitCharts.heatmap(el, { series: s, domain: domainOf([s]) });
+                    /** @type {{weekly:boolean, domain:Date[], series:Promise<Series>}} série horaire */
+                    const h = getHeatSeries(num[0]);
+                    return CockpitCharts.heatmap(el, { series: await h.series, domain: h.domain, weekly: h.weekly });
                 }
             });
         }
@@ -634,7 +674,17 @@
             const c = compOfKey(k).id;
             (S.byComp[c] = S.byComp[c] || []).push(k);
         });
-        if (first) buildSensorList();
+        // La liste est reconstruite si l'ensemble des capteurs change : juste après un redémarrage du
+        // serveur, seuls les capteurs lus en base arrivent ; ceux lus en direct sur la console
+        // (batterie, cumuls du jour…) n'apparaissent qu'aux rafraîchissements suivants.
+        /** @type {string} signature de l'ensemble des capteurs */
+        const sig = Object.keys(sn).sort().join('|');
+        if (first || sig !== S.listSig) {
+            S.listSig = sig;
+            buildSensorList();
+            markSelection();
+            $('cp-filter').dispatchEvent(new Event('input'));   // réapplique le filtre éventuel
+        }
         updateTiles();
         renderTicker();
         feedViewer();

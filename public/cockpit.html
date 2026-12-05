@@ -96,7 +96,7 @@
                 <div class="cp-bay-tools">
                     <button class="cp-btn" id="cp-explode" type="button" title="Vue éclatée">ÉCLATÉ</button>
                     <button class="cp-btn on" id="cp-rotate" type="button" title="Rotation automatique">ROTATION</button>
-                    <button class="cp-btn" id="cp-wire" type="button" title="Filaire transparent">FILAIRE</button>
+                    <button class="cp-btn on" id="cp-wire" type="button" title="Filaire transparent (désactiver : faces cachées)">FILAIRE</button>
                     <button class="cp-btn" id="cp-reset" type="button" title="Vue initiale, sans sélection">RECENTRER</button>
                 </div>
                 <div class="cp-ticker"><div class="cp-ticker-track" id="cp-ticker-track"></div></div>
@@ -119,16 +119,20 @@
             </section>
         </main>
 
-        <!-- ============ FICHE + VENT + SYSTÈME (droite) ============ -->
+        <!-- ============ FICHE + VENT (droite) ============ -->
         <aside class="cp-right cp-panel" style="--d:4">
             <div class="cp-panel-title">FICHE CIBLE</div>
             <div class="cp-card" id="cp-card"></div>
             <div class="cp-panel-title">VENT</div>
             <div class="cp-compass" id="cp-compass"></div>
             <div class="cp-wind-read" id="cp-wind-read"></div>
+        </aside>
+
+        <!-- ============ SYSTÈME (barre du bas) : charge du serveur, versions, durée de fonctionnement ============ -->
+        <footer class="cp-bottom cp-panel" style="--d:5">
             <div class="cp-panel-title">SYSTÈME</div>
             <div class="cp-sys" id="cp-sys"></div>
-        </aside>
+        </footer>
     </div>
 
     <!-- ============ PROJECTEUR HOLOGRAPHIQUE : spirale temporelle 3D des archives (cockpitHolo.js) ============ -->

@@ -209,13 +209,18 @@ button {
     height: 100vh;
     display: grid;
     grid-template-columns: minmax(230px, 290px) minmax(0, 1fr) minmax(250px, 320px);
-    grid-template-rows: 58px minmax(0, 1fr);
+    grid-template-rows: 58px minmax(0, 1fr) 34px;
     grid-template-areas:
         'top top top'
-        'left center right';
+        'left center right'
+        'bottom bottom bottom';
     gap: 10px;
     padding: 10px;
     perspective: 1800px;
+}
+
+.cp-bottom {
+    grid-area: bottom;
 }
 
 .cp-top {
@@ -1107,7 +1112,7 @@ button {
 }
 
 /* ------------------------------------------------------------------
-   Panneau droit : fiche cible, vent, système
+   Panneau droit : fiche cible, vent
    ------------------------------------------------------------------ */
 .cp-right {
     display: flex;
@@ -1219,19 +1224,37 @@ button {
     gap: 4px;
 }
 
-.cp-sys {
-    padding: 0 14px 14px;
+/* ------------------------------------------------------------------
+   Barre système (bas de page) : CPU, mémoire, versions, durée de fonctionnement
+   ------------------------------------------------------------------ */
+.cp-bottom {
     display: flex;
-    flex-direction: column;
+    align-items: center;
     gap: 6px;
+    padding-right: 16px;
+    overflow: hidden;
+}
+
+.cp-bottom .cp-panel-title {
+    flex-shrink: 0;
+    padding: 0 6px 0 16px;
+}
+
+.cp-sys {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 26px;
     font-size: 11px;
 }
 
 .cp-bar {
     display: grid;
-    grid-template-columns: 64px 1fr 44px;
+    grid-template-columns: auto 160px 44px;
     align-items: center;
     gap: 8px;
+    flex-shrink: 0;
     color: var(--cp-dim);
 }
 
@@ -1261,11 +1284,12 @@ button {
 
 .cp-sys-meta {
     display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
+    gap: 4px 18px;
+    margin-left: auto;
     color: var(--cp-dim);
     font-size: 10px;
     letter-spacing: 1px;
+    white-space: nowrap;
 }
 
 /* ------------------------------------------------------------------
@@ -2047,11 +2071,12 @@ body.cp-holo-on .cp-frame {
 @media (max-width: 1180px) {
     .cp-frame {
         grid-template-columns: minmax(210px, 250px) minmax(0, 1fr);
-        grid-template-rows: 58px minmax(0, 1fr) auto;
+        grid-template-rows: 58px minmax(0, 1fr) auto auto;
         grid-template-areas:
             'top top'
             'left center'
-            'right right';
+            'right right'
+            'bottom bottom';
         height: auto;
         min-height: 100vh;
     }
@@ -2064,10 +2089,27 @@ body.cp-holo-on .cp-frame {
         height: calc(100vh - 88px);
     }
 
+    /* fiche, cadran et lecture du vent côte à côte */
     .cp-right {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
         overflow: visible;
+    }
+
+    /* barre système sur deux lignes si besoin */
+    .cp-bottom {
+        flex-wrap: wrap;
+        padding: 8px 16px;
+    }
+
+    .cp-sys {
+        flex-wrap: wrap;
+        gap: 8px 22px;
+    }
+
+    .cp-sys-meta {
+        flex-wrap: wrap;
+        margin-left: 0;
     }
 
     .cp-right .cp-panel-title {
@@ -2087,9 +2129,14 @@ body.cp-holo-on .cp-frame {
     .cp-frame {
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto;
-        grid-template-areas: 'top' 'center' 'left' 'right';
+        grid-template-areas: 'top' 'center' 'left' 'right' 'bottom';
         gap: 8px;
         padding: 8px;
+    }
+
+    .cp-bar {
+        grid-template-columns: auto 1fr 44px;
+        width: 100%;
     }
 
     .cp-top {
