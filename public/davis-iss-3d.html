@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<!--
+    Probe\public\davis-iss-3d.html
+    Author: LOPEZ Alban
+    License: AGPL
+    Project: https://probe.lpz.ovh/
+
+    Démonstration du modèle 3D Davis Vantage Pro 2 ISS (js/drawing/davisIss3d.js) :
+    rotation à la souris, zoom molette, vue éclatée, rendus filaires, vent et pluie animés.
+-->
+<html lang="fr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Davis VP2 ISS 3D</title>
+    <script src="js/drawing/davisIss3d.js"></script>
+    <style>
+        @import url('css/var.css');
+
+        html,
+        body {
+            margin: 0;
+            height: 100%;
+            background: var(--primary-dark);
+            color: var(--futuristic-white);
+            font-family: system-ui, sans-serif;
+            overflow: hidden;
+        }
+
+        /* Mise en page : vue 3D à gauche, panneau de contrôle à droite */
+        .layout {
+            display: flex;
+            height: 100%;
+        }
+
+        #iss-3d {
+            flex: 1;
+            min-width: 0;
+            height: 100%;
+            display: block;
+            user-select: none;
+        }
+
+        .panel {
+            width: 280px;
+            padding: 16px;
+            box-sizing: border-box;
+            background: var(--futuristic-panel);
+            border-left: var(--futuristic-border);
+            overflow-y: auto;
+        }
+
+        .panel h1 {
+            font-size: 16px;
+            margin: 0 0 4px;
+            color: var(--futuristic-cyan);
+        }
+
+        .panel .hint {
+            font-size: 12px;
+            opacity: .6;
+            margin: 0 0 16px;
+        }
+
+        .row {
+            margin: 12px 0;
+            font-size: 13px;
+        }
+
+        .row label {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 4px;
+        }
+
+        .row input[type=range],
+        .row select {
+            width: 100%;
+            accent-color: var(--futuristic-cyan);
+        }
+
+        .row select,
+        .btns button {
+            background: var(--futuristic-gray);
+            color: var(--futuristic-white);
+            border: var(--futuristic-border);
+            border-radius: 4px;
+            padding: 5px 8px;
+            font: inherit;
+            cursor: pointer;
+        }
+
+        .btns {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .btns button:hover {
+            border-color: var(--futuristic-cyan);
+        }
+
+        .check {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            font-size: 13px;
+            margin: 6px 0;
+        }
+
+        /* Fiche de la pièce survolée */
+        #info {
+            min-height: 64px;
+            margin: 16px 0;
+            padding: 10px;
+            border: var(--futuristic-border);
+            border-radius: 4px;
+            font-size: 12px;
+            line-height: 1.4;
+        }
+
+        #info b {
+            color: var(--futuristic-amber);
+            display: block;
+            margin-bottom: 4px;
+        }
+
+        /* Légende cliquable des pièces */
+        #legend {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+            font-size: 12px;
+        }
+
+        #legend li {
+            padding: 3px 6px;
+            border-radius: 3px;
+            cursor: pointer;
+        }
+
+        /* Pièce sélectionnée par un clic (centre de rotation) */
+        #legend li.sel {
+            outline: 1px solid var(--futuristic-amber);
+        }
+
+        #legend li.on {
+            background: rgba(255, 179, 71, .15);
+            color: var(--futuristic-amber);
+        }
+
+        /* Saisie des valeurs de la console */
+        .data-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+            font-size: 12px;
+        }
+
+        .data-grid label {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .data-grid input {
+            background: var(--futuristic-gray);
+            color: var(--futuristic-white);
+            border: var(--futuristic-border);
+            border-radius: 4px;
+            padding: 4px 6px;
+            font: inherit;
+            width: 100%;
+            box-sizing: border-box;
+        }
+
+        @media (max-width: 700px) {
+            .layout { flex-direction: column; }
+            #iss-3d { height: 60%; flex: none; }
+            .panel { width: 100%; flex: 1; border-left: none; border-top: var(--futuristic-border); }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="layout">
+        <svg id="iss-3d" aria-label="Station météo Davis Vantage Pro 2 ISS en 3D"></svg>
+
+        <aside class="panel">
+            <h1>Davis Vantage Pro 2 Plus</h1>
+            <p class="hint">Glisser pour tourner · molette pour zoomer · clic sur une pièce pour la sélectionner et tourner autour (clic dans le vide pour annuler)</p>
+
+            <div class="row">
+                <label for="explode">Vue éclatée <span id="explode-val">0 %</span></label>
+                <input id="explode" type="range" min="0" max="100" value="0">
+            </div>
+            <div class="btns">
+                <button id="btn-explode">Éclater / assembler</button>
+                <button id="btn-reset">Vue initiale</button>
+            </div>
+
+            <div class="row">
+                <label for="mode">Rendu</label>
+                <select id="mode">
+                    <option value="hidden">Filaire, faces cachées</option>
+                    <option value="wire">Filaire transparent</option>
+                </select>
+            </div>
+
+            <div class="btns">
+                <button data-view="0,5">Sud</button>
+                <button data-view="90,5">Ouest</button>
+                <button data-view="180,5">Nord</button>
+                <button data-view="0,89">Dessus</button>
+                <button data-view="31,14">3/4</button>
+            </div>
+
+            <label class="check"><input id="auto" type="checkbox" checked> Rotation automatique</label>
+            <label class="check"><input id="labels" type="checkbox"> Étiquettes</label>
+
+            <div class="row">
+                <label for="wind-speed">Vitesse du vent <span id="wind-speed-val">3 m/s</span></label>
+                <input id="wind-speed" type="range" min="0" max="30" step="0.5" value="3">
+            </div>
+            <div class="row">
+                <label for="wind-dir">Direction du vent <span id="wind-dir-val">225° SO</span></label>
+                <input id="wind-dir" type="range" min="0" max="359" value="225">
+            </div>
+            <div class="row">
+                <label for="rain-rate">Intensité de pluie <span id="rain-rate-val">0 mm/h</span></label>
+                <input id="rain-rate" type="range" min="0" max="600" step="10" value="0">
+            </div>
+
+            <!-- Valeurs envoyées à l'écran LCD de la console 6312 -->
+            <div class="data-grid">
+                <label>T° (°C)<input data-key="temperature" type="number" step="0.1" value="21.4"></label>
+                <label>HR (%)<input data-key="humidity" type="number" step="1" value="65"></label>
+                <label>Pression (hPa)<input data-key="pressure" type="number" step="1" value="1013"></label>
+                <label>Pluie (mm)<input data-key="rain" type="number" step="0.2" value="0"></label>
+            </div>
+
+            <div id="info"><b>Survolez ou cliquez une pièce</b>La fiche de la pièce s'affiche ici.</div>
+            <ul id="legend"></ul>
+        </aside>
+    </div>
+
+    <script>
+        /** @type {DavisISS3D} visionneuse 3D de la station */
+        const viewer = new DavisISS3D(document.getElementById('iss-3d'), {
+            mode: 'hidden',
+            windSpeed: 3,
+            windDir: 225,
+            onHover: showInfo,
+            onSelect: showSelected,
+            onRain: showRain
+        });
+
+        /** @type {HTMLElement} fiche de la pièce survolée */
+        const info = document.getElementById('info');
+        /** @type {HTMLUListElement} légende des pièces */
+        const legend = document.getElementById('legend');
+        /** @type {HTMLInputElement} curseur d'éclaté (0..100) */
+        const explodeInput = document.getElementById('explode');
+        /** @type {string[]} libellés des 16 secteurs de direction */
+        const SECTORS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'];
+
+        /**
+         * Affiche la fiche d'une pièce et synchronise la légende.
+         * @param {{id:string,name:string,desc:string}|null} part pièce survolée ou null
+         * @returns {void}
+         */
+        function showInfo(part) {
+            /** @type {{name:string,desc:string}|null} pièce décrite : survolée, sinon sélectionnée */
+            const shown = part || viewer.getSelected();
+            info.innerHTML = shown
+                ? '<b>' + shown.name + '</b>' + shown.desc
+                : '<b>Survolez ou cliquez une pièce</b>La fiche de la pièce s\'affiche ici.';
+            legend.querySelectorAll('li').forEach(function (li) {
+                li.classList.toggle('on', !!part && li.dataset.id === part.id);
+            });
+        }
+
+        /**
+         * Marque la pièce sélectionnée dans la légende et affiche sa fiche.
+         * @param {{id:string}|null} part pièce sélectionnée ou null
+         * @returns {void}
+         */
+        function showSelected(part) {
+            legend.querySelectorAll('li').forEach(function (li) {
+                li.classList.toggle('sel', !!part && li.dataset.id === part.id);
+            });
+            showInfo(null);
+        }
+
+        /**
+         * Recopie dans le champ « Pluie » le cumul compté par les basculements d'auget.
+         * @param {number} totalMm cumul de pluie (mm)
+         * @returns {void}
+         */
+        function showRain(totalMm) {
+            document.querySelector('[data-key="rain"]').value = totalMm.toFixed(1);
+        }
+
+        /**
+         * Applique l'éclaté et met à jour l'affichage du pourcentage.
+         * @param {number} pct pourcentage 0..100
+         * @returns {void}
+         */
+        function applyExplode(pct) {
+            explodeInput.value = pct;
+            document.getElementById('explode-val').textContent = pct + ' %';
+            viewer.setExplode(pct / 100);
+        }
+
+        /**
+         * Envoie les réglages de vent à la visionneuse et met à jour les libellés.
+         * @returns {void}
+         */
+        function applyWind() {
+            /** @type {number} vitesse en m/s */
+            const speed = Number(document.getElementById('wind-speed').value);
+            /** @type {number} direction en degrés */
+            const dir = Number(document.getElementById('wind-dir').value);
+            document.getElementById('wind-speed-val').textContent = speed + ' m/s (' + Math.round(speed * 3.6) + ' km/h)';
+            document.getElementById('wind-dir-val').textContent = dir + '° ' + SECTORS[Math.round(dir / 22.5) % 16];
+            viewer.setWind(speed, dir);
+        }
+
+        // Légende : survol d'un nom = surbrillance de la pièce en 3D
+        viewer.getParts().forEach(function (p) {
+            /** @type {HTMLLIElement} entrée de légende */
+            const li = document.createElement('li');
+            li.textContent = p.name;
+            li.dataset.id = p.id;
+            li.addEventListener('mouseenter', function () { viewer.highlight(p.id); });
+            li.addEventListener('mouseleave', function () { viewer.highlight(null); });
+            // Clic : sélectionne la pièce (centre de rotation) ; second clic : désélectionne
+            li.addEventListener('click', function () {
+                /** @type {{id:string}|null} sélection actuelle */
+                const cur = viewer.getSelected();
+                viewer.select(cur && cur.id === p.id ? null : p.id);
+            });
+            legend.appendChild(li);
+        });
+
+        explodeInput.addEventListener('input', function () { applyExplode(Number(explodeInput.value)); });
+        document.getElementById('btn-explode').addEventListener('click', function () {
+            applyExplode(Number(explodeInput.value) > 50 ? 0 : 100);
+        });
+        document.getElementById('btn-reset').addEventListener('click', function () { viewer.resetView(); });
+        document.getElementById('mode').addEventListener('change', function (e) { viewer.setMode(e.target.value); });
+        document.getElementById('auto').addEventListener('change', function (e) { viewer.setAutoRotate(e.target.checked); });
+        document.getElementById('labels').addEventListener('change', function (e) { viewer.setLabels(e.target.checked); });
+        document.getElementById('wind-speed').addEventListener('input', applyWind);
+        document.getElementById('wind-dir').addEventListener('input', applyWind);
+        document.getElementById('rain-rate').addEventListener('input', function (e) {
+            /** @type {number} intensité de pluie en mm/h */
+            const rate = Number(e.target.value);
+            document.getElementById('rain-rate-val').textContent = rate + ' mm/h';
+            viewer.setRainRate(rate);
+        });
+        document.querySelectorAll('[data-view]').forEach(function (b) {
+            b.addEventListener('click', function () {
+                /** @type {number[]} [lacet, tangage] en degrés */
+                const v = b.dataset.view.split(',').map(Number);
+                document.getElementById('auto').checked = false;
+                viewer.setAutoRotate(false);
+                viewer.setView(v[0], v[1]);
+            });
+        });
+        // Champs de la console : chaque saisie met à jour l'écran LCD 3D
+        document.querySelectorAll('[data-key]').forEach(function (input) {
+            input.addEventListener('input', function () {
+                /** @type {Object} valeur modifiée, indexée par son nom de champ */
+                const patch = {};
+                patch[input.dataset.key] = Number(input.value) || 0;
+                viewer.setData(patch);
+            });
+        });
+        applyWind();
+    </script>
+</body>
+
+</html>

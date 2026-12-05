@@ -1,0 +1,863 @@
+// Probe\public\js\cockpit\cockpit.js
+// Author: LOPEZ Alban
+// License: AGPL
+// Project: https://probe.lpz.ovh/
+//
+// =====================================================================
+//  Cockpit Probe : application (page cockpit.html)
+// =====================================================================
+//
+//  Assemble :
+//    - la station 3D (davisIss3d.js) au centre : un clic sur une pièce
+//      sélectionne le COMPOSANT correspondant (anémomètre, pluviomètre…) ;
+//    - la liste des capteurs à gauche, groupés par composant (clic = même
+//      sélection ; Ctrl/Maj + clic = sélection libre de plusieurs capteurs) ;
+//    - le pont de slides (cockpitDeck.js) qui affiche les graphiques
+//      (cockpitCharts.js) des capteurs sélectionnés ;
+//    - la fiche de la cible, le cadran de vent et l'état système à droite.
+//
+//  Paramètres d'URL : ?station=ID (sinon la 1re station connue)
+//                     &mock=1      (démonstration sur public/mock/, sans serveur)
+// =====================================================================
+
+(function () {
+    'use strict';
+
+    /** @type {number} une journée en millisecondes */
+    const DAY = 864e5;
+
+    /**
+     * @typedef {Object} Component
+     * Élément physique de la station, relié à des pièces 3D et à des capteurs.
+     * @property {string} id               identifiant
+     * @property {string} name             nom affiché
+     * @property {string} glyph            pictogramme (caractère)
+     * @property {(string|RegExp)[]} parts pièces 3D qui le représentent (id exact ou motif)
+     * @property {string|null} focus       pièce 3D sélectionnée / zoomée quand on choisit le composant
+     * @property {RegExp|null} match       capteurs rattachés (sur la clé "mesure:capteur")
+     */
+
+    /**
+     * Composants de la station, dans l'ordre de rattachement des capteurs :
+     * le 1er motif qui correspond à une clé capteur l'emporte.
+     * @type {Component[]}
+     */
+    const COMPONENTS = [
+        { id: 'sol', name: 'Capteurs de sol', glyph: '▼', parts: ['capsule-sol', 'carte-sol', 'cables-sol', 'station-sol'], focus: 'capsule-sol', match: /soil|leaf/i },
+        { id: 'console', name: 'Console · BME280', glyph: '▣', parts: ['console', 'bme280', 'antenne-console'], focus: 'console', match: /^(pressure:|temperature:in|humidity:in)/i },
+        { id: 'sht31', name: 'SHT31 · T / HR ext.', glyph: '◉', parts: ['sht31', /^abri-/], focus: 'sht31', match: /^(temperature|humidity|density):/i },
+        { id: 'anemometre', name: 'Anémomètre 6410', glyph: '✣', parts: ['coupelles', 'tete', 'bras', 'girouette', 'support-anemo', 'etriers-anemo'], focus: 'tete', match: /^(speed|direction|vector):/i },
+        { id: 'pluviometre', name: 'Pluviomètre', glyph: '☂', parts: ['cone', 'augets', 'support-augets', 'pics', 'corps'], focus: 'augets', match: /^rain:/i },
+        { id: 'pyranometre', name: 'Pyranomètre 6450', glyph: '☀', parts: ['pyranometre', 'etagere'], focus: 'pyranometre', match: /^irradiance:/i },
+        { id: 'uv', name: 'Capteur UV 6490', glyph: '✺', parts: ['uv'], focus: 'uv', match: /^uv:/i },
+        { id: 'iss', name: 'ISS · SIM & radio', glyph: '⌁', parts: ['sim', 'pcb', 'antenne-iss', 'mat', 'support-iss', 'etriers-iss'], focus: 'sim', match: /batt|volt|signal|rssi/i },
+        { id: 'astres', name: 'Astres (calculés)', glyph: '☾', parts: [], focus: null, match: /^angle:/i },
+        { id: 'autres', name: 'Autres mesures', glyph: '◇', parts: [], focus: null, match: /./ }
+    ];
+
+    /**
+     * Périodes d'analyse.
+     * @type {Object<string,{label:string, ms:number, shift:number, shiftLabel:string, steps:number}>}
+     *  ms = durée affichée, shift = décalage de la courbe de comparaison, steps = points demandés
+     */
+    const PERIODS = {
+        '24h': { label: '24 heures', ms: DAY, shift: DAY, shiftLabel: 'J-1', steps: 288 },
+        '7j': { label: '7 jours', ms: 7 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 480 },
+        '30j': { label: '30 jours', ms: 30 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 720 },
+        '1an': { label: '1 an', ms: 365 * DAY, shift: 7 * DAY, shiftLabel: 'S-1', steps: 730 }
+    };
+
+    /** @type {string[]} capteurs de la vue d'ensemble (sans sélection), s'ils existent */
+    const OVERVIEW = ['temperature:outTemp', 'humidity:outHumidity', 'pressure:barometer', 'speed:Wind', 'rain:rainFall', 'irradiance:solar'];
+
+    /** @type {URLSearchParams} paramètres de l'URL */
+    const params = new URLSearchParams(location.search);
+    /** @type {boolean} mode démonstration */
+    const MOCK = params.get('mock') === '1';
+
+    /**
+     * État de l'application.
+     * @type {{data:CockpitData|null, viewer:DavisISS3D|null, deck:SlideDeck|null, compass:Object|null,
+     *         comp:string|null, keys:string[], custom:boolean, period:string, byComp:Object<string,string[]>,
+     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean}}
+     *  comp = composant sélectionné (null = vue d'ensemble, 'custom' = sélection libre) ; keys = capteurs analysés ;
+     *  byComp = capteurs de chaque composant ; series = cache des séries chargées ; lastValues = valeurs affichées (animations) ;
+     *  mute = vrai pendant une sélection 3D faite par programme (rappel onSelect ignoré)
+     */
+    const S = {
+        data: null, viewer: null, deck: null, compass: null,
+        comp: null, keys: [], custom: false, period: '7j', byComp: {},
+        series: new Map(), lastValues: {}, info: null, mute: false
+    };
+
+    /**
+     * Sélectionne une pièce 3D par programme, sans que le rappel onSelect de la
+     * visionneuse ne relance une sélection (évite de reconstruire les slides deux fois).
+     * @param {string|null} partId pièce à sélectionner (null = aucune)
+     * @returns {void}
+     */
+    function select3d(partId) {
+        S.mute = true;
+        try { S.viewer.select(partId); } finally { S.mute = false; }
+    }
+
+    /** @type {function(string):HTMLElement|null} raccourci getElementById */
+    const $ = function (id) { return document.getElementById(id); };
+
+    // =================================================================
+    //  OUTILS
+    // =================================================================
+
+    /**
+     * Composant d'une pièce 3D.
+     * @param {string} partId identifiant de pièce @returns {Component|null}
+     */
+    function compOfPart(partId) {
+        return COMPONENTS.find(function (c) {
+            return c.parts.some(function (p) { return p instanceof RegExp ? p.test(partId) : p === partId; });
+        }) || null;
+    }
+
+    /**
+     * Composant d'un capteur (1er motif correspondant).
+     * @param {string} key clé capteur @returns {Component}
+     */
+    function compOfKey(key) {
+        return COMPONENTS.find(function (c) { return c.match && c.match.test(key); }) || COMPONENTS[COMPONENTS.length - 1];
+    }
+
+    /**
+     * Composant par identifiant.
+     * @param {string|null} id @returns {Component|null}
+     */
+    function compById(id) { return COMPONENTS.find(function (c) { return c.id === id; }) || null; }
+
+    /**
+     * Texte d'une valeur lue (nombre formaté, texte tel quel).
+     * @param {*} v @returns {string}
+     */
+    function txt(v) { return typeof v === 'number' ? CockpitCharts.nf(v) : (v === null || v === undefined ? '--' : String(v)); }
+
+    /**
+     * Échappe un texte pour l'insérer en HTML.
+     * @param {*} s @returns {string}
+     */
+    function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+    /**
+     * Âge lisible d'une date (« il y a 3 min »).
+     * @param {Date|null} d @returns {string}
+     */
+    function age(d) {
+        if (!d) return '—';
+        /** @type {number} secondes écoulées */
+        const s = Math.max(0, (Date.now() - d.getTime()) / 1000);
+        if (s < 90) return 'il y a ' + Math.round(s) + ' s';
+        if (s < 5400) return 'il y a ' + Math.round(s / 60) + ' min';
+        if (s < 172800) return 'il y a ' + Math.round(s / 3600) + ' h';
+        return 'il y a ' + Math.round(s / 86400) + ' j';
+    }
+
+    /**
+     * Anime un nombre affiché (compteur) de son ancienne à sa nouvelle valeur, avec un flash.
+     * @param {HTMLElement} el élément texte @param {string} key clé mémorisant la dernière valeur
+     * @param {*} value nouvelle valeur @returns {void}
+     */
+    function tween(el, key, value) {
+        if (!el) return;
+        /** @type {number|undefined} valeur précédente */
+        const from = S.lastValues[key];
+        if (typeof value !== 'number' || !isFinite(value) || typeof from !== 'number' || from === value) {
+            el.textContent = txt(value);
+            if (typeof value === 'number') S.lastValues[key] = value;
+            return;
+        }
+        S.lastValues[key] = value;
+        /** @type {number} début de l'animation */
+        const t0 = performance.now();
+        /** @type {HTMLElement} tuile / ligne à faire clignoter */
+        const host = el.closest('.cp-tile, .cp-read') || el;
+        host.classList.remove('flash-up', 'flash-down');
+        void host.offsetWidth;
+        host.classList.add(value > from ? 'flash-up' : 'flash-down');
+        (function step(now) {
+            /** @type {number} avancement 0..1 (ease-out) */
+            const k = Math.min(1, (now - t0) / 900), e = 1 - Math.pow(1 - k, 3);
+            el.textContent = txt(from + (value - from) * e);
+            if (k < 1) requestAnimationFrame(step); else el.textContent = txt(value);
+        })(t0);
+    }
+
+    /**
+     * Série d'un capteur pour la période courante, mémorisée (partagée entre slides).
+     * Chargée depuis début − décalage de comparaison, pour tracer la période précédente.
+     * @param {string} key clé capteur @returns {Promise<Series>}
+     */
+    function getSeries(key) {
+        /** @type {Object} période */
+        const P = PERIODS[S.period];
+        /** @type {string} clé de cache */
+        const ck = key + '|' + S.period;
+        if (!S.series.has(ck)) {
+            /** @type {number} maintenant */
+            const now = Date.now();
+            /** @type {Promise<Series>} chargement (retiré du cache en cas d'échec) */
+            const p = S.data.series(key, new Date(now - P.ms - P.shift), new Date(now + 2 * DAY), Math.round(P.steps * (1 + P.shift / P.ms)));
+            p.catch(function () { S.series.delete(ck); });
+            S.series.set(ck, p);
+        }
+        return S.series.get(ck);
+    }
+
+    /**
+     * Période affichée : du début de période jusqu'au dernier point (prévisions comprises) ou maintenant.
+     * @param {Series[]} list séries @returns {Date[]} [début, fin]
+     */
+    function domainOf(list) {
+        /** @type {number} maintenant */
+        const now = Date.now();
+        /** @type {number} dernier instant disponible */
+        const last = d3.max(list, function (s) { return s.points.length ? s.points[s.points.length - 1].date.getTime() : 0; }) || now;
+        return [new Date(now - PERIODS[S.period].ms), new Date(Math.max(now, Math.min(last, now + 2 * DAY)))];
+    }
+
+    // =================================================================
+    //  DÉMARRAGE
+    // =================================================================
+
+    /**
+     * Journal de démarrage façon terminal de bord.
+     * @param {string} line ligne à ajouter @param {string} [cls] classe (ok, warn) @returns {void}
+     */
+    function bootLog(line, cls) {
+        /** @type {HTMLElement} ligne */
+        const p = document.createElement('div');
+        p.className = 'cp-boot-line ' + (cls || '');
+        p.textContent = line;
+        $('cp-boot-log').appendChild(p);
+    }
+
+    /**
+     * Point d'entrée : station, 3D, panneaux, données, minuteries.
+     * @returns {Promise<void>}
+     */
+    async function start() {
+        bootLog('> PROBE COCKPIT · INITIALISATION DU NOYAU');
+        /** @type {string|null} station demandée */
+        let station = params.get('station');
+        S.data = new CockpitData(station || 'VP2_Serramoune', MOCK);
+        if (MOCK) bootLog('> MODE SIMULATION : DONNÉES DE DÉMONSTRATION', 'warn');
+        if (!station) {
+            try {
+                /** @type {{id:string}[]} stations connues */
+                const list = await S.data.stations();
+                if (list.length) station = list[0].id;
+            } catch (e) { /* station par défaut */ }
+            if (station) S.data.stationId = station;
+        }
+        bootLog('> LIAISON STATION ' + S.data.stationId + ' …');
+        $('cp-mode').textContent = MOCK ? 'SIMULATION' : 'LIVE';
+        $('cp-mode').classList.toggle('sim', MOCK);
+
+        initViewer();
+        initDeck();
+        initControls();
+        clock();
+        setInterval(clock, 1000);
+
+        try {
+            await refreshConditions(true);
+            bootLog('> TÉLÉMÉTRIE : ' + Object.keys(S.data.sensors).length + ' CAPTEURS EN LIGNE', 'ok');
+        } catch (e) {
+            bootLog('> ÉCHEC TÉLÉMÉTRIE : ' + e.message, 'warn');
+        }
+        S.data.info().then(showInfo).catch(function () { });
+        refreshStatus();
+        bootLog('> ASSEMBLAGE DU MODÈLE ISS VP2+ …');
+        bootLog('> SYSTÈMES NOMINAUX · BON VOL', 'ok');
+
+        // Fin du démarrage : le voile se lève, les panneaux pivotent en place, la station s'assemble
+        setTimeout(function () {
+            document.body.classList.add('booted');
+            setTimeout(function () { S.viewer.setExplode(0); }, 500);
+            selectOverview();
+        }, MOCK ? 900 : 600);
+
+        setInterval(function () { refreshConditions(false).catch(function () { }); }, 60 * 1000);
+        setInterval(refreshStatus, 15 * 1000);
+        setInterval(hudTick, 200);
+        // Les séries se périment : on vide le cache toutes les 5 minutes (les slides gardent leur dessin)
+        setInterval(function () { S.series.clear(); }, 5 * 60 * 1000);
+    }
+
+    // =================================================================
+    //  STATION 3D
+    // =================================================================
+
+    /** Crée la visionneuse 3D et la relie aux sélections. @returns {void} */
+    function initViewer() {
+        S.viewer = new DavisISS3D($('cp-iss'), {
+            mode: 'hidden', explode: 1, autoRotate: true, focusZoom: true, baseZoom: 1.7,
+            lineColor: '#35d6ff', highlightColor: '#ffb347', bgColor: '#050b12', textColor: '#6fd8ff',
+            onHover: function (part) {
+                $('cp-hover').textContent = part ? '▸ ' + part.name : '—';
+                /** @type {Component|null} composant survolé */
+                const c = part ? compOfPart(part.id) : null;
+                document.querySelectorAll('.cp-group').forEach(function (g) { g.classList.toggle('hot', !!c && g.dataset.comp === c.id); });
+            },
+            onSelect: function (part) {
+                if (S.mute) return;
+                if (!part) { if (S.comp && S.comp !== 'custom' && S.comp !== 'astres' && S.comp !== 'autres') selectOverview(true); return; }
+                /** @type {Component|null} composant de la pièce cliquée */
+                const c = compOfPart(part.id);
+                if (c) selectComponent(c.id, true, null, part);
+            }
+        });
+    }
+
+    /**
+     * Fournit les valeurs courantes à la 3D : écran LCD de la console, vent (moulinet / girouette), pluie.
+     * @returns {void}
+     */
+    function feedViewer() {
+        /** @type {Object<string,Object>} fiches capteurs */
+        const sn = S.data.sensors || {};
+        /** @type {function(string):number|undefined} valeur convertie numérique */
+        const num = function (k) { const r = S.data.reading(k); return r && typeof r.value === 'number' ? r.value : undefined; };
+        S.viewer.setData({
+            temperature: num('temperature:outTemp'), humidity: num('humidity:outHumidity'),
+            pressure: num('pressure:barometer'), rain: num('rain:rainFall')
+        });
+        /** @type {Object|undefined} vitesse du vent (valeur brute + unité) */
+        const ws = sn['speed:Wind'];
+        if (ws && typeof ws.Value === 'number') {
+            /** @type {number} vitesse en m/s, comme l'attend la 3D */
+            const ms = /km/i.test(ws.Unit || '') ? ws.Value / 3.6 : ws.Value;
+            S.viewer.setWind(ms, sn['direction:Wind'] && typeof sn['direction:Wind'].Value === 'number' ? sn['direction:Wind'].Value : 0);
+        }
+        /** @type {string|undefined} capteur d'intensité de pluie s'il existe */
+        const rr = Object.keys(sn).find(function (k) { return /^rain:rainRate/i.test(k); });
+        S.viewer.setRainRate(rr ? num(rr) || 0 : 0);
+    }
+
+    /** Lectures du HUD de la baie 3D (cap, site, zoom). @returns {void} */
+    function hudTick() {
+        if (!S.viewer) return;
+        /** @type {number} cap en degrés 0..359 */
+        const yaw = ((S.viewer.yaw * 180 / Math.PI) % 360 + 360) % 360;
+        $('cp-yaw').textContent = String(Math.round(yaw)).padStart(3, '0') + '°';
+        $('cp-pitch').textContent = (S.viewer.pitch * 180 / Math.PI).toFixed(0) + '°';
+        $('cp-zoom').textContent = '×' + S.viewer.zoom.toFixed(1);
+    }
+
+    // =================================================================
+    //  SÉLECTION → SLIDES
+    // =================================================================
+
+    /**
+     * Vue d'ensemble (aucune sélection).
+     * @param {boolean} [fromViewer] vrai si la désélection vient de la 3D (ne pas la renvoyer)
+     * @returns {void}
+     */
+    function selectOverview(fromViewer) {
+        S.comp = null; S.custom = false;
+        S.keys = OVERVIEW.filter(function (k) { return S.data.sensors && S.data.sensors[k]; });
+        if (!fromViewer && S.viewer.getSelected()) select3d(null);
+        afterSelect('VUE D\'ENSEMBLE', null);
+    }
+
+    /**
+     * Sélectionne un composant (depuis la 3D ou la liste).
+     * @param {string} id composant
+     * @param {boolean} fromViewer vrai si le clic vient de la 3D
+     * @param {string|null} [focusKey] capteur dont la courbe doit être affichée en premier
+     * @param {Object} [part] pièce 3D cliquée (pour la fiche)
+     * @returns {void}
+     */
+    function selectComponent(id, fromViewer, focusKey, part) {
+        /** @type {Component|null} composant */
+        const c = compById(id);
+        if (!c) return;
+        S.comp = id; S.custom = false;
+        S.keys = (S.byComp[id] || []).slice();
+        if (!fromViewer) {
+            /** @type {Object|null} sélection 3D actuelle */
+            const cur = S.viewer.getSelected();
+            if (c.focus && (!cur || compOfPart(cur.id) !== c)) select3d(c.focus);
+            else if (!c.focus && cur) select3d(null);
+        }
+        afterSelect(c.name, focusKey ? 'courbe:' + focusKey : null, part);
+    }
+
+    /**
+     * Ajoute / retire un capteur d'une sélection libre (Ctrl / Maj + clic).
+     * @param {string} key clé capteur @returns {void}
+     */
+    function toggleKey(key) {
+        if (!S.custom) { S.keys = []; S.custom = true; S.comp = 'custom'; }
+        /** @type {number} position du capteur dans la sélection */
+        const i = S.keys.indexOf(key);
+        if (i >= 0) S.keys.splice(i, 1); else S.keys.push(key);
+        if (!S.keys.length) { selectOverview(); return; }
+        afterSelect('SÉLECTION LIBRE · ' + S.keys.length + ' CAPTEUR' + (S.keys.length > 1 ? 'S' : ''), 'compare');
+    }
+
+    /**
+     * Met à jour la liste, la fiche et les slides après un changement de sélection.
+     * @param {string} title titre du pont @param {string|null} keepId slide à montrer en premier
+     * @param {Object} [part] pièce 3D cliquée
+     * @returns {void}
+     */
+    function afterSelect(title, keepId, part) {
+        $('cp-deck-title').textContent = title.toUpperCase();
+        $('cp-target').textContent = S.comp === null ? 'STATION COMPLÈTE' : title.toUpperCase();
+        document.querySelectorAll('.cp-group').forEach(function (g) { g.classList.toggle('sel', !S.custom && g.dataset.comp === S.comp); });
+        document.querySelectorAll('.cp-tile').forEach(function (t) { t.classList.toggle('sel', S.keys.indexOf(t.dataset.key) >= 0 && (S.custom || S.comp !== null)); });
+        renderCard(part);
+        buildSlides(keepId);
+    }
+
+    /**
+     * Construit les slides des capteurs sélectionnés.
+     * Ordre : instantané (jauges), une courbe par capteur, radar + vecteurs si vent, comparaison, carte thermique.
+     * @param {string|null} keepId slide à rendre active si présente
+     * @returns {void}
+     */
+    function buildSlides(keepId) {
+        /** @type {Object} période */
+        const P = PERIODS[S.period];
+        /** @type {string[]} capteurs à historique numérique */
+        const num = S.keys.filter(function (k) { return S.data.hasHistory(k); }).slice(0, 6);
+        /** @type {boolean} la sélection concerne le vent */
+        const wind = S.keys.some(function (k) { return /^(speed|direction|vector):/i.test(k); });
+        /** @type {SlideDef[]} slides */
+        const defs = [];
+
+        if (S.keys.length) {
+            defs.push({
+                id: 'jauges', title: 'Instantané', sub: S.keys.length + ' capteur' + (S.keys.length > 1 ? 's' : '') + ' · min / max ' + P.label, tag: 'JAUGES',
+                render: async function (el) {
+                    /** @type {Series[]} séries (bornes des jauges), échecs ignorés */
+                    const list = await Promise.all(num.map(function (k) { return getSeries(k).catch(function () { return null; }); }));
+                    /** @type {number} début de période */
+                    const t0 = Date.now() - P.ms;
+                    return CockpitCharts.gauges(el, S.keys.slice(0, 8).map(function (k, i) {
+                        /** @type {Object|null} lecture */
+                        const r = S.data.reading(k);
+                        /** @type {Series|null} série du capteur */
+                        const s = list[num.indexOf(k)] || null;
+                        /** @type {number[]} min / max sur la période */
+                        const ext = s ? d3.extent(s.points.filter(function (p) { return p.date >= t0; }), function (p) { return p.value; }) : [undefined, undefined];
+                        /** @type {*} valeur affichée (les vecteurs ne sont pas des nombres) */
+                        let v = r ? r.value : null;
+                        if (v && typeof v === 'object') v = '—';
+                        /** @type {number} bornes de l'arc, élargies pour contenir la valeur */
+                        const lo = isFinite(ext[0]) ? Math.min(ext[0], typeof v === 'number' ? v : ext[0]) : 0;
+                        const hi = isFinite(ext[1]) ? Math.max(ext[1], typeof v === 'number' ? v : ext[1]) : (typeof v === 'number' ? Math.max(1, v * 1.5) : 1);
+                        return {
+                            label: r ? r.label : k, value: v, unit: r ? r.unit : '', min: lo, max: hi,
+                            color: CockpitCharts.PALETTE[i % CockpitCharts.PALETTE.length],
+                            sub: isFinite(ext[0]) ? 'min ' + CockpitCharts.nf(ext[0]) + ' · max ' + CockpitCharts.nf(ext[1]) : (r ? age(r.date) : '')
+                        };
+                    }));
+                }
+            });
+        }
+        num.forEach(function (k) {
+            /** @type {Object|null} lecture (libellé) */
+            const r = S.data.reading(k);
+            defs.push({
+                id: 'courbe:' + k, title: r ? r.label : k, sub: P.label + ' · écart ' + P.shiftLabel + (r && r.unit ? ' · ' + r.unit : ''), tag: 'COURBE',
+                render: async function (el) {
+                    /** @type {Series} série */
+                    const s = await getSeries(k);
+                    return CockpitCharts.line(el, { series: s, domain: domainOf([s]), shift: P.shift, shiftLabel: P.shiftLabel });
+                }
+            });
+        });
+        if (wind) {
+            defs.push({
+                id: 'rose', title: 'Rose des vents', sub: P.label + ' · fréquence et vitesse par secteur', tag: 'RADAR',
+                render: async function (el) {
+                    return CockpitCharts.rose(el, await S.data.windRose(new Date(Date.now() - P.ms), new Date()));
+                }
+            });
+            defs.push({
+                id: 'vecteurs', title: 'Vecteurs de vent', sub: P.label + ' · vitesse et sens du vent', tag: 'VECTEURS',
+                render: async function (el) {
+                    /** @type {Date} bornes */
+                    const a = new Date(Date.now() - P.ms), b = new Date();
+                    /** @type {Object[]} vent moyen et rafales (une absence ne bloque pas l'autre) */
+                    const v = await Promise.all([
+                        S.data.vectors('Wind', a, b).catch(function () { return { unit: '', points: [] }; }),
+                        S.data.vectors('Gust', a, b).catch(function () { return { unit: '', points: [] }; })
+                    ]);
+                    return CockpitCharts.vectors(el, { wind: v[0], gust: v[1], domain: [a, b] });
+                }
+            });
+        }
+        if (num.length >= 2) {
+            defs.push({
+                id: 'compare', title: 'Comparaison', sub: num.length + ' capteurs normalisés · ' + P.label, tag: 'COMPARAISON',
+                render: async function (el) {
+                    /** @type {Series[]} séries (échecs ignorés) */
+                    const list = (await Promise.all(num.map(function (k) { return getSeries(k).catch(function () { return null; }); }))).filter(Boolean);
+                    return CockpitCharts.compare(el, { series: list, domain: domainOf(list) });
+                }
+            });
+        }
+        if (num.length && S.period !== '24h') {
+            /** @type {Object|null} lecture du capteur principal */
+            const r0 = S.data.reading(num[0]);
+            defs.push({
+                id: 'heat:' + num[0], title: 'Carte thermique', sub: (r0 ? r0.label : num[0]) + ' · cycles heure × jour', tag: 'THERMIQUE',
+                render: async function (el) {
+                    /** @type {Series} série */
+                    const s = await getSeries(num[0]);
+                    return CockpitCharts.heatmap(el, { series: s, domain: domainOf([s]) });
+                }
+            });
+        }
+        if (!defs.length) {
+            defs.push({
+                id: 'vide', title: 'Aucun capteur', sub: 'Cet élément n\'a pas de mesure enregistrée', tag: '—',
+                render: function (el) {
+                    el.innerHTML = '<div class="cp-empty"><span>AUCUNE TÉLÉMÉTRIE POUR CET ÉLÉMENT</span><small>Choisissez une autre pièce de la station</small></div>';
+                    return { play: function () { }, show: function () { } };
+                }
+            });
+        }
+        S.deck.setSlides(defs, keepId);
+    }
+
+    // =================================================================
+    //  DONNÉES COURANTES → PANNEAUX
+    // =================================================================
+
+    /**
+     * Recharge les conditions courantes et met à jour la liste, la fiche, la 3D et le bandeau.
+     * @param {boolean} first premier chargement (construit la liste des capteurs)
+     * @returns {Promise<void>}
+     */
+    async function refreshConditions(first) {
+        /** @type {Object<string,Object>} fiches capteurs */
+        const sn = await S.data.current();
+        // Champs techniques de la trame station : pas des capteurs (même exclusion que dashboard.js)
+        ['datagramme', 'timestamp'].forEach(function (k) { delete sn[k]; });
+        // Rattachement des capteurs aux composants
+        S.byComp = {};
+        Object.keys(sn).forEach(function (k) {
+            /** @type {string} composant */
+            const c = compOfKey(k).id;
+            (S.byComp[c] = S.byComp[c] || []).push(k);
+        });
+        if (first) buildSensorList();
+        updateTiles();
+        renderTicker();
+        feedViewer();
+        updateWind();
+        if (!first) renderCard();
+        /** @type {Date|null} date de la mesure la plus récente */
+        const last = Object.keys(sn).reduce(function (m, k) {
+            /** @type {Date|null} date du capteur */
+            const d = sn[k].d ? new Date(sn[k].d) : null;
+            return d && (!m || d > m) ? d : m;
+        }, null);
+        $('cp-age').textContent = 'MESURE ' + age(last).toUpperCase();
+        $('cp-age').dataset.t = last ? last.getTime() : '';
+    }
+
+    /** Construit la liste des capteurs groupés par composant (panneau gauche). @returns {void} */
+    function buildSensorList() {
+        /** @type {HTMLElement} conteneur */
+        const box = $('cp-sensors');
+        box.innerHTML = '';
+        /** @type {number} nombre de capteurs */
+        let count = 0;
+        COMPONENTS.forEach(function (c, ci) {
+            /** @type {string[]} capteurs du composant */
+            const keys = S.byComp[c.id] || [];
+            if (!keys.length) return;
+            count += keys.length;
+            /** @type {HTMLElement} groupe */
+            const g = document.createElement('section');
+            g.className = 'cp-group';
+            g.dataset.comp = c.id;
+            g.style.setProperty('--i', ci);
+            g.innerHTML = '<button class="cp-group-head" type="button"><i>' + c.glyph + '</i><span>' + esc(c.name) + '</span><em>' + keys.length + '</em></button>';
+            g.querySelector('.cp-group-head').addEventListener('click', function () {
+                if (S.comp === c.id && !S.custom) selectOverview(); else selectComponent(c.id, false);
+            });
+            g.addEventListener('mouseenter', function () { if (c.focus) S.viewer.highlight(c.focus); });
+            g.addEventListener('mouseleave', function () { S.viewer.highlight(null); });
+            keys.forEach(function (k) {
+                /** @type {Object|null} lecture */
+                const r = S.data.reading(k);
+                /** @type {HTMLElement} tuile */
+                const t = document.createElement('div');
+                t.className = 'cp-tile';
+                t.dataset.key = k;
+                t.title = k + ' — Clic : analyser · Ctrl / Maj + clic : ajouter à une comparaison';
+                t.innerHTML = '<div class="cp-tile-top"><span class="cp-tile-name"></span><span class="cp-tile-val"><b></b><small></small></span></div><div class="cp-spark"></div>';
+                t.querySelector('.cp-tile-name').textContent = r ? r.label : k;
+                t.addEventListener('click', function (e) {
+                    if (e.ctrlKey || e.shiftKey || e.metaKey) { toggleKey(k); return; }
+                    selectComponent(c.id, false, S.data.hasHistory(k) ? k : null);
+                });
+                g.appendChild(t);
+            });
+            box.appendChild(g);
+        });
+        $('cp-count').textContent = count;
+        // Mini-courbes 24 h, chargées en douceur pour ne pas saturer le serveur
+        document.querySelectorAll('.cp-tile').forEach(function (t, i) {
+            /** @type {string} capteur */
+            const k = t.dataset.key;
+            if (!S.data.hasHistory(k)) return;
+            setTimeout(function () {
+                S.data.series(k, new Date(Date.now() - DAY), new Date(), 96).then(function (s) {
+                    CockpitCharts.sparkline(t.querySelector('.cp-spark'), s.points, CockpitCharts.PALETTE[i % 3]);
+                }).catch(function () { });
+            }, 400 + i * 90);
+        });
+    }
+
+    /** Met à jour les valeurs des tuiles (avec compteur animé). @returns {void} */
+    function updateTiles() {
+        document.querySelectorAll('.cp-tile').forEach(function (t) {
+            /** @type {Object|null} lecture */
+            const r = S.data.reading(t.dataset.key);
+            if (!r) return;
+            /** @type {*} valeur (objet vecteur → norme déjà convertie par l'API, sinon tiret) */
+            const v = r.value && typeof r.value === 'object' ? '—' : r.value;
+            tween(t.querySelector('.cp-tile-val b'), 'tile|' + t.dataset.key, v);
+            t.querySelector('.cp-tile-val small').textContent = r.unit === 'cardinal' ? '' : r.unit;
+        });
+    }
+
+    /**
+     * Fiche de la cible (panneau droit) : description de l'élément et ses valeurs.
+     * @param {Object} [part] pièce 3D cliquée (sinon pièce de focus du composant)
+     * @returns {void}
+     */
+    function renderCard(part) {
+        /** @type {HTMLElement} fiche */
+        const card = $('cp-card');
+        /** @type {Component|null} composant */
+        const c = compById(S.comp);
+        /** @type {{id:string,name:string,desc:string}|undefined} pièce décrite */
+        const p = part || (c && c.focus ? S.viewer.getParts().find(function (q) { return q.id === c.focus; }) : null);
+        /** @type {string} titre et description */
+        let title, desc;
+        if (S.comp === null) {
+            title = (S.info && S.info.name) || S.data.stationId;
+            desc = 'Davis Vantage Pro 2 Plus. Cliquez une pièce de la station, un groupe ou un capteur pour afficher son analyse. Ctrl + clic sur des capteurs pour les comparer.';
+        } else if (S.custom) {
+            title = 'Sélection libre';
+            desc = 'Capteurs choisis à la main (Ctrl / Maj + clic). Leurs courbes sont superposées dans la slide « Comparaison ».';
+        } else {
+            title = c ? c.name : '';
+            desc = p ? p.desc : '';
+        }
+        /** @type {string[]} capteurs affichés */
+        const keys = S.keys.slice(0, 8);
+        card.innerHTML = '<h2 class="cp-card-title"></h2>' + (p && !S.custom && S.comp ? '<div class="cp-card-part"></div>' : '') +
+            '<p class="cp-card-desc"></p><div class="cp-reads">' +
+            keys.map(function (k, i) {
+                return '<div class="cp-read" style="--i:' + i + '"><span class="cp-read-name"></span><span class="cp-read-val"><b data-k="' + esc(k) + '"></b><small></small></span></div>';
+            }).join('') + '</div>';
+        card.querySelector('.cp-card-title').textContent = title;
+        if (card.querySelector('.cp-card-part')) card.querySelector('.cp-card-part').textContent = '◆ ' + p.name;
+        card.querySelector('.cp-card-desc').textContent = desc;
+        card.querySelectorAll('.cp-read').forEach(function (row, i) {
+            /** @type {Object|null} lecture */
+            const r = S.data.reading(keys[i]);
+            row.querySelector('.cp-read-name').textContent = r ? r.label : keys[i];
+            /** @type {*} valeur */
+            const v = r && r.value && typeof r.value === 'object' ? '—' : r ? r.value : null;
+            delete S.lastValues['card|' + keys[i]];
+            tween(row.querySelector('b'), 'card|' + keys[i], v);
+            row.querySelector('small').textContent = r && r.unit !== 'cardinal' ? r.unit : '';
+        });
+        card.classList.remove('swap');
+        void card.offsetWidth;
+        card.classList.add('swap');
+    }
+
+    /** Bandeau défilant de télémétrie (sous la 3D). @returns {void} */
+    function renderTicker() {
+        /** @type {string} contenu (doublé pour une boucle sans à-coup) */
+        const html = Object.keys(S.data.sensors).map(function (k) {
+            /** @type {Object|null} lecture */
+            const r = S.data.reading(k);
+            if (!r || (r.value && typeof r.value === 'object')) return '';
+            return '<span><i>◆</i>' + esc(r.label) + ' <b>' + esc(txt(r.value)) + '</b> ' + esc(r.unit === 'cardinal' ? '' : r.unit) + '</span>';
+        }).join('');
+        $('cp-ticker-track').innerHTML = html + html;
+    }
+
+    /** Cadran et lecture du vent (panneau droit). @returns {void} */
+    function updateWind() {
+        /** @type {Object<string,Object>} fiches */
+        const sn = S.data.sensors;
+        /** @type {number|null} directions brutes (degrés) */
+        const dw = sn['direction:Wind'] ? sn['direction:Wind'].Value : null, dg = sn['direction:Gust'] ? sn['direction:Gust'].Value : null;
+        if (S.compass) S.compass.update(dw, dg);
+        /** @type {Object|null} vitesses converties */
+        const w = S.data.reading('speed:Wind'), g = S.data.reading('speed:Gust');
+        /** @type {string[]} points cardinaux */
+        const card = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'];
+        $('cp-wind-read').innerHTML =
+            '<div class="cp-read"><span class="cp-read-name"><i class="cy">━</i> Vent ' + (isFinite(dw) ? card[Math.round(dw / 22.5) % 16] + ' ' + dw + '°' : '') +
+            '</span><span class="cp-read-val"><b id="cp-ws"></b><small>' + esc(w ? w.unit : '') + '</small></span></div>' +
+            '<div class="cp-read"><span class="cp-read-name"><i class="mg">━</i> Rafale ' + (isFinite(dg) ? card[Math.round(dg / 22.5) % 16] + ' ' + dg + '°' : '') +
+            '</span><span class="cp-read-val"><b id="cp-gs"></b><small>' + esc(g ? g.unit : '') + '</small></span></div>';
+        delete S.lastValues.ws; delete S.lastValues.gs;
+        tween($('cp-ws'), 'ws', w ? w.value : null);
+        tween($('cp-gs'), 'gs', g ? g.value : null);
+    }
+
+    /**
+     * En-tête : nom et lieu de la station.
+     * @param {Object|null} info fiche station @returns {void}
+     */
+    function showInfo(info) {
+        if (!info) return;
+        S.info = info;
+        $('cp-st-name').textContent = info.name || S.data.stationId;
+        /** @type {Object|undefined} coordonnées */
+        const c = info.coordinates;
+        $('cp-st-loc').textContent = (info.location || '') + (c ? ' · ' + c.latitude.toFixed(3) + '° / ' + c.longitude.toFixed(3) + '° · ' + c.altitude + ' m' : '');
+        if (S.comp === null) renderCard();
+    }
+
+    /** État du serveur et de la liaison station (panneau système + voyant d'en-tête). @returns {Promise<void>} */
+    async function refreshStatus() {
+        /** @type {Object|null} état */
+        const st = await S.data.status();
+        /** @type {HTMLElement} voyant */
+        const dot = $('cp-dot');
+        if (!st) {
+            dot.className = 'cp-dot off';
+            $('cp-link').textContent = 'SERVEUR INJOIGNABLE';
+            return;
+        }
+        /** @type {Object|undefined} station dans l'état */
+        const me = (st.stations || []).find(function (s) { return s.id === S.data.stationId; });
+        /** @type {boolean} station joignable */
+        const online = me ? !!me.ping && me.ping !== 'unreachable!' : true;
+        dot.className = 'cp-dot ' + (online ? 'on' : 'off');
+        $('cp-link').textContent = me ? (online ? 'STATION EN LIGNE' : 'STATION HORS LIGNE') : 'SERVEUR EN LIGNE';
+        /** @type {Object|undefined} système */
+        const sys = st.system || {};
+        /** @type {number} charges en % */
+        const cpu = (sys.cpu && sys.cpu.total && sys.cpu.total.percent) || 0;
+        const mem = (sys.memory && sys.memory.total && sys.memory.total.percent) || 0;
+        /** @type {number} uptime (s) */
+        const up = st.uptime || 0;
+        $('cp-sys').innerHTML =
+            bar('CPU', cpu) + bar('MÉMOIRE', mem) +
+            '<div class="cp-sys-meta"><span>PROBE ' + esc(st.version || '—') + '</span><span>NODE ' + esc(sys.nodeVersion || '—') + '</span><span>UPTIME ' +
+            (up > 86400 ? Math.floor(up / 86400) + ' j ' : '') + Math.floor(up % 86400 / 3600) + ' h ' + Math.floor(up % 3600 / 60) + ' min</span></div>';
+
+        /**
+         * Barre de charge.
+         * @param {string} name libellé @param {number} pct pourcentage @returns {string} HTML
+         */
+        function bar(name, pct) {
+            return '<div class="cp-bar' + (pct > 80 ? ' hot' : '') + '"><span>' + name + '</span><div><i style="width:' + Math.min(100, pct) + '%"></i></div><b>' + Math.round(pct) + ' %</b></div>';
+        }
+    }
+
+    /** Horloge d'en-tête + âge de la dernière mesure. @returns {void} */
+    function clock() {
+        /** @type {Date} maintenant */
+        const now = new Date();
+        $('cp-time').textContent = now.toLocaleTimeString('fr-FR');
+        $('cp-date').textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).toUpperCase();
+        /** @type {string|undefined} horodatage de la dernière mesure */
+        const t = $('cp-age').dataset.t;
+        if (t) $('cp-age').textContent = 'MESURE ' + age(new Date(Number(t))).toUpperCase();
+    }
+
+    // =================================================================
+    //  COMMANDES
+    // =================================================================
+
+    /** Crée le pont de slides et le cadran de vent. @returns {void} */
+    function initDeck() {
+        S.deck = new SlideDeck($('cp-stage'), $('cp-nav'));
+        S.compass = CockpitCharts.compass($('cp-compass'));
+    }
+
+    /** Boutons, période, filtre, plein écran, touches. @returns {void} */
+    function initControls() {
+        // Périodes
+        document.querySelectorAll('.cp-periods button').forEach(function (b) {
+            b.addEventListener('click', function () {
+                if (b.dataset.p === S.period) return;
+                S.period = b.dataset.p;
+                document.querySelectorAll('.cp-periods button').forEach(function (x) { x.classList.toggle('on', x === b); });
+                buildSlides(S.deck.activeId());
+            });
+        });
+        // Pilote automatique
+        $('cp-auto').addEventListener('click', function () {
+            /** @type {boolean} nouvel état */
+            const on = !$('cp-auto').classList.contains('on');
+            $('cp-auto').classList.toggle('on', on);
+            S.deck.setAuto(on, 9000);
+        });
+        // Outils de la baie 3D
+        $('cp-explode').addEventListener('click', function (e) {
+            /** @type {boolean} éclaté demandé */
+            const on = !e.currentTarget.classList.contains('on');
+            e.currentTarget.classList.toggle('on', on);
+            S.viewer.setExplode(on ? 1 : 0);
+        });
+        $('cp-rotate').addEventListener('click', function (e) {
+            /** @type {boolean} rotation demandée */
+            const on = !e.currentTarget.classList.contains('on');
+            e.currentTarget.classList.toggle('on', on);
+            S.viewer.setAutoRotate(on);
+        });
+        $('cp-wire').addEventListener('click', function (e) {
+            /** @type {boolean} filaire transparent demandé */
+            const on = !e.currentTarget.classList.contains('on');
+            e.currentTarget.classList.toggle('on', on);
+            S.viewer.setMode(on ? 'wire' : 'hidden');
+        });
+        $('cp-reset').addEventListener('click', function () {
+            S.mute = true;
+            try { S.viewer.resetView(); } finally { S.mute = false; }
+            selectOverview(true);
+        });
+        // Filtre de la liste
+        $('cp-filter').addEventListener('input', function (e) {
+            /** @type {string} texte cherché */
+            const q = e.target.value.trim().toLowerCase();
+            document.querySelectorAll('.cp-tile').forEach(function (t) {
+                t.style.display = !q || (t.textContent + ' ' + t.dataset.key).toLowerCase().indexOf(q) >= 0 ? '' : 'none';
+            });
+            document.querySelectorAll('.cp-group').forEach(function (g) {
+                g.style.display = Array.from(g.querySelectorAll('.cp-tile')).some(function (t) { return t.style.display !== 'none'; }) ? '' : 'none';
+            });
+        });
+        // Plein écran
+        $('cp-fs').addEventListener('click', function () {
+            if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () { });
+            else document.exitFullscreen();
+        });
+        // Échap : retour à la vue d'ensemble
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape') selectOverview();
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        start().catch(function (e) {
+            console.error('[cockpit]', e);
+            bootLog('> ERREUR FATALE : ' + e.message, 'warn');
+        });
+    });
+})();

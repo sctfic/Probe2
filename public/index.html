@@ -747,10 +747,10 @@
                 'settings': 'settings-section'
             };
 
-            // --- Gestion de l'ouverture du dashboard ---
+            // --- Ouverture du cockpit 3D (cockpit.html) au clic sur le logo ---
             const logoDiv = document.querySelector('.navbar .logo');
             if (logoDiv) {
-                logoDiv.title = 'Ouvrir le dashboard en plein écran';
+                logoDiv.title = 'Ouvrir le cockpit 3D en plein écran';
                 logoDiv.addEventListener('click', () => {
                     let stationParam = '';
                     const globalStationSelect = document.getElementById('global-station-select');
@@ -762,7 +762,7 @@
                     const w = screen.width;
                     const h = screen.height;
                     const features = `fullScreen=yes,width=${w},height=${h},top=0,left=0,toolbar=no,menubar=no,scrollbars=no,resizable=no,location=no,status=no`;
-                    window.open(`dashboard.html${stationParam}`, '_blank', features);
+                    window.open(`cockpit.html${stationParam}`, '_blank', features);
                 });
             }
 

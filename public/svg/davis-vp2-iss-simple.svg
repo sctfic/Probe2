@@ -1,0 +1,210 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  =====================================================================
+  Davis Vantage Pro 2 - ISS (Integrated Sensor Suite)
+  Représentation 3D filaire, version SIMPLE (projection isométrique)
+  =====================================================================
+
+  Usage dans une page HTML :
+    <img src="svg/davis-vp2-iss-simple.svg" alt="Station Davis VP2 ISS">
+    ou, pour hériter de la couleur CSS du parent (currentColor),
+    coller le SVG inline dans la page, ou utiliser <object>.
+
+  Convention de dessin (pour les devs juniors) :
+    - Projection isométrique "maison" : un cercle horizontal de rayon R
+      devient une ellipse rx = R, ry ≈ R / 3 (écrasement vertical).
+    - Traits pleins  (.line)   = arêtes visibles (face avant).
+    - Traits pointillés (.hidden) = arêtes cachées (face arrière),
+      ce qui donne l'impression de profondeur du fil de fer.
+    - Arc SVG "A rx,ry 0 0 1 x,y" (sweep=1) entre le point gauche et le
+      point droit d'une ellipse = demi-ellipse ARRIÈRE (passe par le haut).
+      Avec sweep=0 = demi-ellipse AVANT (passe par le bas).
+
+  Repères (viewBox 0 0 400 500, axe Y vers le bas) :
+    - Mât          : x = 196..204, y = 130..480
+    - Anémomètre   : en haut à gauche, au bout du bras (x = 70)
+    - Pluviomètre  : centre x = 285, y = 205..250
+    - Base capteur : centre x = 285, y = 258..272
+    - Abri radiatif: centre x = 315, y = 290..362 (7 coupelles)
+    - Panneau sol. : face avant gauche de la base
+  =====================================================================
+-->
+<svg xmlns="http://www.w3.org/2000/svg"
+     viewBox="0 0 400 500"
+     width="400" height="500"
+     role="img"
+     aria-labelledby="iss-title iss-desc">
+
+  <title id="iss-title">Davis Vantage Pro 2 ISS</title>
+  <desc id="iss-desc">Vue 3D filaire simplifiée de la suite de capteurs intégrée Davis VP2 :
+    mât, anémomètre et girouette, pluviomètre, abri radiatif et panneau solaire.</desc>
+
+  <!--
+    Styles internes (type : feuille CSS, utilité : apparence commune de tous les traits).
+    stroke = currentColor → la couleur suit la propriété CSS "color" du parent
+    quand le SVG est inséré inline (thème clair / sombre automatique).
+  -->
+  <style>
+    /* .line : arête visible, trait plein */
+    .line   { fill: none; stroke: currentColor; stroke-width: 1.5;
+              stroke-linecap: round; stroke-linejoin: round; }
+    /* .hidden : arête cachée, trait pointillé et plus léger */
+    .hidden { fill: none; stroke: currentColor; stroke-width: 1;
+              stroke-dasharray: 4 3; opacity: .55; }
+    /* .thin : détail secondaire (grilles, nervures) */
+    .thin   { fill: none; stroke: currentColor; stroke-width: .8; opacity: .8; }
+  </style>
+
+  <!-- Couleur par défaut quand le SVG est chargé via <img> (pas d'héritage CSS) -->
+  <g id="iss" color="#2a9df4">
+
+    <!-- ============================================================
+         1. SOL : ellipse pointillée au pied du mât (repère visuel)
+         ============================================================ -->
+    <g id="sol">
+      <ellipse class="hidden" cx="200" cy="480" rx="60" ry="18"/>
+    </g>
+
+    <!-- ============================================================
+         2. MÂT : tube vertical (2 génératrices + 2 ellipses)
+         ============================================================ -->
+    <g id="mat">
+      <line class="line" x1="196" y1="130" x2="196" y2="480"/>
+      <line class="line" x1="204" y1="130" x2="204" y2="480"/>
+      <ellipse class="line" cx="200" cy="130" rx="4" ry="1.5"/>
+      <path class="line" d="M196,480 A4,1.5 0 0 0 204,480"/>
+    </g>
+
+    <!-- ============================================================
+         3. BRAS DE L'ANÉMOMÈTRE : tube oblique mât → anémomètre
+         ============================================================ -->
+    <g id="bras-anemometre">
+      <!-- Collier de fixation sur le mât -->
+      <ellipse class="line" cx="200" cy="145" rx="8" ry="3"/>
+      <ellipse class="line" cx="200" cy="152" rx="8" ry="3"/>
+      <line class="line" x1="192" y1="145" x2="192" y2="152"/>
+      <line class="line" x1="208" y1="145" x2="208" y2="152"/>
+      <!-- Tube du bras (2 lignes parallèles) -->
+      <line class="line" x1="192" y1="146" x2="70" y2="104"/>
+      <line class="line" x1="192" y1="152" x2="70" y2="110"/>
+      <ellipse class="line" cx="70" cy="107" rx="2" ry="3"/>
+    </g>
+
+    <!-- ============================================================
+         4. ANÉMOMÈTRE + GIROUETTE
+         ============================================================ -->
+    <g id="anemometre">
+      <!-- Boîtier capteur vertical au bout du bras -->
+      <line class="line" x1="64" y1="80" x2="64" y2="110"/>
+      <line class="line" x1="76" y1="80" x2="76" y2="110"/>
+      <ellipse class="line" cx="70" cy="80" rx="6" ry="2"/>
+      <path class="line" d="M64,110 A6,2 0 0 0 76,110"/>
+
+      <!-- Girouette : contrepoids à gauche, aileron (dérive) à droite -->
+      <line class="line" x1="40" y1="88" x2="125" y2="80"/>
+      <circle class="line" cx="40" cy="88" r="4"/>
+      <polygon class="line" points="100,82 128,70 128,92 100,90"/>
+
+      <!-- Axe des coupelles -->
+      <line class="line" x1="70" y1="80" x2="70" y2="56"/>
+      <ellipse class="line" cx="70" cy="56" rx="4" ry="1.5"/>
+
+      <!-- 3 bras à 120° dans le plan horizontal (ry écrasé ×0,35) -->
+      <line class="line" x1="70" y1="56" x2="70"  y2="67"/>
+      <line class="line" x1="70" y1="56" x2="44"  y2="51"/>
+      <line class="line" x1="70" y1="56" x2="96"  y2="51"/>
+
+      <!-- Coupelles hémisphériques : contour + corde (ouverture) -->
+      <ellipse class="line" cx="70" cy="70" rx="7" ry="5"/>
+      <line    class="thin" x1="63" y1="70" x2="77" y2="70"/>
+      <ellipse class="line" cx="40" cy="50" rx="6" ry="5"/>
+      <line    class="thin" x1="40" y1="45" x2="40" y2="55"/>
+      <ellipse class="line" cx="100" cy="50" rx="6" ry="5"/>
+      <line    class="thin" x1="100" y1="45" x2="100" y2="55"/>
+    </g>
+
+    <!-- ============================================================
+         5. FIXATION DU CORPS ISS SUR LE MÂT (2 étriers en U)
+         ============================================================ -->
+    <g id="fixation-iss">
+      <ellipse class="line" cx="200" cy="262" rx="9" ry="3"/>
+      <ellipse class="line" cx="200" cy="282" rx="9" ry="3"/>
+      <line class="line" x1="209" y1="262" x2="222" y2="262"/>
+      <line class="line" x1="209" y1="282" x2="222" y2="282"/>
+      <line class="line" x1="222" y1="262" x2="222" y2="282"/>
+    </g>
+
+    <!-- ============================================================
+         6. BASE CAPTEURS (boîtier SIM, cylindre plat)
+         ============================================================ -->
+    <g id="base">
+      <ellipse class="line" cx="285" cy="258" rx="66" ry="22"/>
+      <line class="line" x1="219" y1="258" x2="219" y2="272"/>
+      <line class="line" x1="351" y1="258" x2="351" y2="272"/>
+      <path class="line"   d="M219,272 A66,22 0 0 0 351,272"/>
+      <path class="hidden" d="M219,272 A66,22 0 0 1 351,272"/>
+    </g>
+
+    <!-- ============================================================
+         7. PLUVIOMÈTRE (cône collecteur cylindrique + entonnoir)
+         ============================================================ -->
+    <g id="pluviometre">
+      <!-- Bord supérieur du collecteur -->
+      <ellipse class="line" cx="285" cy="205" rx="60" ry="20"/>
+      <!-- Génératrices -->
+      <line class="line" x1="225" y1="205" x2="225" y2="250"/>
+      <line class="line" x1="345" y1="205" x2="345" y2="250"/>
+      <!-- Bord inférieur : avant visible, arrière caché -->
+      <path class="line"   d="M225,250 A60,20 0 0 0 345,250"/>
+      <path class="hidden" d="M225,250 A60,20 0 0 1 345,250"/>
+
+      <!-- Entonnoir intérieur : ellipse + cône vers l'orifice -->
+      <ellipse class="thin" cx="285" cy="208" rx="52" ry="17"/>
+      <line class="thin" x1="233" y1="208" x2="282" y2="235"/>
+      <line class="thin" x1="337" y1="208" x2="288" y2="235"/>
+      <ellipse class="line" cx="285" cy="235" rx="4" ry="1.5"/>
+
+      <!-- Grille anti-débris (quelques fils) -->
+      <line class="thin" x1="259" y1="195" x2="259" y2="222"/>
+      <line class="thin" x1="285" y1="191" x2="285" y2="225"/>
+      <line class="thin" x1="311" y1="195" x2="311" y2="222"/>
+    </g>
+
+    <!-- ============================================================
+         8. PANNEAU SOLAIRE (face avant gauche de la base)
+         ============================================================ -->
+    <g id="panneau-solaire">
+      <polygon class="line" points="215,270 262,292 262,324 215,302"/>
+      <!-- Cellules : 1 séparation verticale + 1 horizontale -->
+      <line class="thin" x1="238.5" y1="281" x2="238.5" y2="313"/>
+      <line class="thin" x1="215"   y1="286" x2="262"   y2="308"/>
+    </g>
+
+    <!-- ============================================================
+         9. ABRI RADIATIF (pile de 7 coupelles, capteur T°/HR dedans)
+         ============================================================ -->
+    <g id="abri-radiatif">
+      <!-- Coupelles : avant en trait plein, arrière en pointillé -->
+      <path class="line"   d="M277,290 A38,12 0 0 0 353,290"/>
+      <path class="hidden" d="M277,290 A38,12 0 0 1 353,290"/>
+      <path class="line"   d="M277,302 A38,12 0 0 0 353,302"/>
+      <path class="hidden" d="M277,302 A38,12 0 0 1 353,302"/>
+      <path class="line"   d="M277,314 A38,12 0 0 0 353,314"/>
+      <path class="hidden" d="M277,314 A38,12 0 0 1 353,314"/>
+      <path class="line"   d="M277,326 A38,12 0 0 0 353,326"/>
+      <path class="hidden" d="M277,326 A38,12 0 0 1 353,326"/>
+      <path class="line"   d="M277,338 A38,12 0 0 0 353,338"/>
+      <path class="hidden" d="M277,338 A38,12 0 0 1 353,338"/>
+      <path class="line"   d="M277,350 A38,12 0 0 0 353,350"/>
+      <path class="hidden" d="M277,350 A38,12 0 0 1 353,350"/>
+      <!-- Dernière coupelle (fond) : ellipse complète -->
+      <ellipse class="line" cx="315" cy="362" rx="38" ry="12"/>
+
+      <!-- 3 tiges de maintien traversant la pile -->
+      <line class="line" x1="281" y1="278" x2="281" y2="362"/>
+      <line class="line" x1="349" y1="278" x2="349" y2="362"/>
+      <line class="line" x1="315" y1="282" x2="315" y2="374"/>
+    </g>
+
+  </g>
+</svg>

@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<!--
+    Probe\public\cockpit.html
+    Author: LOPEZ Alban
+    License: AGPL
+    Project: https://probe.lpz.ovh/
+
+    Cockpit météo : la station Davis VP2 en 3D au centre, les capteurs groupés
+    par élément à gauche, la fiche de la cible et le vent à droite, et un pont
+    de slides 3D qui présente les graphiques des éléments sélectionnés.
+
+    URL : cockpit.html?station=ID      (API Probe existante, lecture seule)
+          cockpit.html?mock=1          (démonstration sur public/mock/, sans serveur)
+-->
+<html lang="fr">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Probe · Cockpit</title>
+    <link rel="stylesheet" href="css/cockpit.css">
+    <script src="js/queryManager.js"></script>
+    <script src="js/drawing/d3.min.js"></script>
+    <script src="js/drawing/davisIss3d.js"></script>
+    <script src="js/cockpit/cockpitData.js"></script>
+    <script src="js/cockpit/cockpitCharts.js"></script>
+    <script src="js/cockpit/cockpitDeck.js"></script>
+    <script src="js/cockpit/cockpit.js"></script>
+</head>
+
+<body class="cp">
+    <!-- Décor : champ d'étoiles en parallaxe et lignes de balayage -->
+    <div class="cp-stars" aria-hidden="true"><i></i><i></i><i></i></div>
+
+    <!-- Séquence de démarrage (voile retiré quand <body> reçoit la classe "booted") -->
+    <div class="cp-boot" id="cp-boot">
+        <div class="cp-boot-core"><div class="cp-boot-ring"></div><div class="cp-boot-ring r2"></div><b>PROBE</b></div>
+        <div class="cp-boot-log" id="cp-boot-log"></div>
+    </div>
+
+    <div class="cp-frame">
+        <!-- ============ EN-TÊTE ============ -->
+        <header class="cp-top cp-panel" style="--d:0">
+            <div class="cp-brand"><span class="cp-logo">◈</span>
+                <div><b>PROBE</b><small>COCKPIT MÉTÉO</small></div>
+            </div>
+            <div class="cp-station"><b id="cp-st-name">—</b><small id="cp-st-loc">—</small></div>
+            <div class="cp-clock"><b id="cp-time">--:--:--</b><small id="cp-date">—</small></div>
+            <div class="cp-status"><span class="cp-dot" id="cp-dot"></span>
+                <div><b id="cp-link">LIAISON…</b><small id="cp-age">—</small></div>
+            </div>
+            <div class="cp-mode" id="cp-mode">LIVE</div>
+            <button class="cp-btn cp-icon" id="cp-fs" type="button" title="Plein écran">⛶</button>
+        </header>
+
+        <!-- ============ CAPTEURS (gauche) ============ -->
+        <aside class="cp-left cp-panel" style="--d:1">
+            <div class="cp-panel-title">CAPTEURS <span id="cp-count"></span></div>
+            <input class="cp-filter" id="cp-filter" type="search" placeholder="Filtrer les capteurs…" autocomplete="off">
+            <div class="cp-sensors" id="cp-sensors"></div>
+            <div class="cp-hint">Clic : analyser · Ctrl / Maj + clic : comparer</div>
+        </aside>
+
+        <!-- ============ CENTRE : baie 3D + pont de slides ============ -->
+        <main class="cp-center">
+            <section class="cp-bay cp-panel" style="--d:2">
+                <div class="cp-floor" aria-hidden="true"></div>
+                <svg class="cp-iss" id="cp-iss" aria-label="Station Davis Vantage Pro 2 en 3D"></svg>
+                <!-- Anneaux du viseur (animations SVG natives) -->
+                <svg class="cp-hud" viewBox="-50 -50 100 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                    <g class="cp-ring">
+                        <circle r="46" stroke-dasharray="0.6 1.6" />
+                        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="60s" repeatCount="indefinite" />
+                    </g>
+                    <g class="cp-ring b">
+                        <circle r="48.5" stroke-dasharray="14 5 2 5" />
+                        <animateTransform attributeName="transform" type="rotate" from="360" to="0" dur="40s" repeatCount="indefinite" />
+                    </g>
+                    <g class="cp-ring c">
+                        <path d="M -42 -8 A 43 43 0 0 1 -8 -42" />
+                        <path d="M 42 8 A 43 43 0 0 1 8 42" />
+                        <animateTransform attributeName="transform" type="rotate" from="0" to="360" dur="16s" repeatCount="indefinite" />
+                    </g>
+                    <g class="cp-cross">
+                        <path d="M -50 0 h 4 M 46 0 h 4 M 0 -50 v 4 M 0 46 v 4" />
+                    </g>
+                </svg>
+                <div class="cp-hud-tl">
+                    <span>CIBLE</span><b id="cp-target">STATION COMPLÈTE</b><small id="cp-hover">—</small>
+                </div>
+                <div class="cp-hud-tr">
+                    <span>CAP <b id="cp-yaw">000°</b></span><span>SITE <b id="cp-pitch">0°</b></span><span>ZOOM <b id="cp-zoom">×1.0</b></span>
+                </div>
+                <div class="cp-bay-tools">
+                    <button class="cp-btn" id="cp-explode" type="button" title="Vue éclatée">ÉCLATÉ</button>
+                    <button class="cp-btn on" id="cp-rotate" type="button" title="Rotation automatique">ROTATION</button>
+                    <button class="cp-btn" id="cp-wire" type="button" title="Filaire transparent">FILAIRE</button>
+                    <button class="cp-btn" id="cp-reset" type="button" title="Vue initiale, sans sélection">RECENTRER</button>
+                </div>
+                <div class="cp-ticker"><div class="cp-ticker-track" id="cp-ticker-track"></div></div>
+            </section>
+
+            <section class="cp-deck cp-panel" style="--d:3">
+                <div class="cp-deck-head">
+                    <div class="cp-panel-title">ANALYSE · <span id="cp-deck-title">VUE D'ENSEMBLE</span></div>
+                    <div class="cp-periods">
+                        <button type="button" data-p="24h">24 H</button>
+                        <button type="button" data-p="7j" class="on">7 J</button>
+                        <button type="button" data-p="30j">30 J</button>
+                        <button type="button" data-p="1an">1 AN</button>
+                    </div>
+                    <button class="cp-btn" id="cp-auto" type="button" title="Faire défiler les slides automatiquement">PILOTE AUTO</button>
+                </div>
+                <div class="cp-stage" id="cp-stage"></div>
+                <nav class="cp-nav" id="cp-nav" aria-label="Slides"></nav>
+            </section>
+        </main>
+
+        <!-- ============ FICHE + VENT + SYSTÈME (droite) ============ -->
+        <aside class="cp-right cp-panel" style="--d:4">
+            <div class="cp-panel-title">FICHE CIBLE</div>
+            <div class="cp-card" id="cp-card"></div>
+            <div class="cp-panel-title">VENT</div>
+            <div class="cp-compass" id="cp-compass"></div>
+            <div class="cp-wind-read" id="cp-wind-read"></div>
+            <div class="cp-panel-title">SYSTÈME</div>
+            <div class="cp-sys" id="cp-sys"></div>
+        </aside>
+    </div>
+</body>
+
+</html>
