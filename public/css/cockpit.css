@@ -1269,6 +1269,612 @@ button {
 }
 
 /* ------------------------------------------------------------------
+   Bouton d'ouverture de la spirale 3D (en-tête du pont de slides)
+   ------------------------------------------------------------------ */
+.cp-btn-holo {
+    border-color: rgba(255, 47, 168, 0.55);
+    background: rgba(255, 47, 168, 0.08);
+    color: #ffc2e6;
+}
+
+.cp-btn-holo:hover {
+    background: rgba(255, 47, 168, 0.24);
+    color: #fff;
+    box-shadow: 0 0 12px rgba(255, 47, 168, 0.45);
+}
+
+/* ------------------------------------------------------------------
+   Projecteur holographique : spirale temporelle 3D (cockpitHolo.js)
+   La fenêtre s'ouvre DEVANT le cockpit : une ligne de lumière s'étire en
+   largeur puis se déploie en hauteur, pendant que le cockpit recule.
+   ------------------------------------------------------------------ */
+.cp-holo {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: none;
+    /* Variables lues par spiralPlot.js (définies par var.css sur les autres pages) */
+    --futuristic-gray: rgba(8, 34, 48, 0.92);
+    --futuristic-border: 1px solid rgba(0, 229, 255, 0.35);
+    --futuristic-magenta: #ff2fa8;
+    --futuristic-white: #d8f6ff;
+}
+
+.cp-holo.on {
+    display: block;
+}
+
+/* Cockpit au second plan pendant la projection */
+.cp-frame {
+    transition: transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.6s ease;
+}
+
+body.cp-holo-on .cp-frame {
+    transform: scale(0.955);
+    filter: brightness(0.38) saturate(0.6) blur(1.5px);
+}
+
+.cp-holo-backdrop {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse at 50% 62%, rgba(0, 70, 95, 0.3), rgba(1, 4, 8, 0.8) 72%);
+    opacity: 0;
+    transition: opacity 0.45s ease;
+}
+
+.cp-holo.in .cp-holo-backdrop {
+    opacity: 1;
+}
+
+/* Faisceau du projecteur, qui monte du bas de l'écran */
+.cp-holo-beam {
+    position: absolute;
+    left: 50%;
+    bottom: -6vh;
+    width: min(1200px, 86vw);
+    height: 64vh;
+    transform: translateX(-50%) scaleY(0);
+    transform-origin: 50% 100%;
+    background: linear-gradient(to top, rgba(0, 229, 255, 0.32), rgba(0, 229, 255, 0) 85%);
+    clip-path: polygon(45% 100%, 55% 100%, 100% 0, 0 0);
+    filter: blur(8px);
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.55s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.55s ease;
+}
+
+.cp-holo.in .cp-holo-beam {
+    transform: translateX(-50%) scaleY(1);
+    opacity: 0.5;
+}
+
+/* La fenêtre (dimensions fixes : les animations n'utilisent que transform) */
+.cp-holo-panel {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: min(1640px, 93vw);
+    height: min(900px, 88vh);
+    display: flex;
+    flex-direction: column;
+    background:
+        radial-gradient(ellipse at 28% 58%, rgba(0, 229, 255, 0.1), transparent 58%),
+        linear-gradient(180deg, rgba(4, 22, 34, 0.95), rgba(2, 10, 18, 0.97));
+    border: 1px solid var(--cp-line-strong);
+    box-shadow: 0 0 46px rgba(0, 229, 255, 0.22), inset 0 0 70px rgba(0, 229, 255, 0.07);
+    opacity: 0;
+    overflow: hidden;
+}
+
+.cp-holo.in .cp-holo-panel {
+    animation: cp-holo-open 1.05s cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+.cp-holo.out .cp-holo-panel {
+    animation: cp-holo-close 0.5s cubic-bezier(0.6, 0, 0.8, 0.4) forwards;
+}
+
+@keyframes cp-holo-open {
+    0% {
+        opacity: 0;
+        transform: perspective(1600px) rotateX(28deg) scale(0.03, 0.004);
+        filter: brightness(4);
+    }
+
+    25% {
+        opacity: 1;
+        transform: perspective(1600px) rotateX(28deg) scale(1, 0.004);
+        filter: brightness(4);
+    }
+
+    65% {
+        opacity: 1;
+        transform: perspective(1600px) rotateX(8deg) scale(1, 1.015);
+        filter: brightness(1.5);
+    }
+
+    100% {
+        opacity: 1;
+        transform: none;
+        filter: none;
+    }
+}
+
+@keyframes cp-holo-close {
+    0% {
+        opacity: 1;
+        transform: none;
+        filter: none;
+    }
+
+    50% {
+        opacity: 1;
+        transform: perspective(1600px) scale(1, 0.004);
+        filter: brightness(4);
+    }
+
+    100% {
+        opacity: 0;
+        transform: perspective(1600px) scale(0, 0.004);
+        filter: brightness(4);
+    }
+}
+
+/* Lignes de balayage qui scintillent, comme un hologramme */
+.cp-holo-panel::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(0, 229, 255, 0.035) 0 1px, transparent 1px 3px);
+    animation: cp-holo-flicker 7s steps(1) infinite;
+}
+
+@keyframes cp-holo-flicker {
+
+    0%,
+    100% {
+        opacity: 1;
+    }
+
+    46% {
+        opacity: 0.55;
+    }
+
+    47% {
+        opacity: 1;
+    }
+
+    81% {
+        opacity: 0.75;
+    }
+
+    82% {
+        opacity: 1;
+    }
+}
+
+/* Barre de balayage qui descend une fois la fenêtre ouverte */
+.cp-holo-panel::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -90px;
+    height: 90px;
+    z-index: 6;
+    pointer-events: none;
+    background: linear-gradient(180deg, transparent, rgba(0, 229, 255, 0.16) 70%, rgba(190, 250, 255, 0.75) 98%, transparent);
+    opacity: 0;
+}
+
+.cp-holo.in .cp-holo-panel::before {
+    animation: cp-holo-scan 1.3s 0.85s ease-in-out;
+}
+
+@keyframes cp-holo-scan {
+    from {
+        top: -90px;
+        opacity: 1;
+    }
+
+    to {
+        top: 100%;
+        opacity: 0.2;
+    }
+}
+
+/* Équerres lumineuses aux quatre coins */
+.cp-holo-corner {
+    position: absolute;
+    z-index: 7;
+    width: 26px;
+    height: 26px;
+    border: 2px solid var(--cp-cyan);
+    filter: drop-shadow(0 0 4px var(--cp-cyan));
+    pointer-events: none;
+}
+
+.cp-holo-corner.tl { top: 0; left: 0; border-right: 0; border-bottom: 0; }
+.cp-holo-corner.tr { top: 0; right: 0; border-left: 0; border-bottom: 0; }
+.cp-holo-corner.bl { bottom: 0; left: 0; border-right: 0; border-top: 0; }
+.cp-holo-corner.br { bottom: 0; right: 0; border-left: 0; border-top: 0; }
+
+/* En-tête : capteur, plage des archives, sélecteur, fermeture */
+.cp-holo-head {
+    position: relative;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 12px 22px;
+    border-bottom: 1px solid var(--cp-line);
+}
+
+.cp-holo-id {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.cp-holo-id span {
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--cp-cyan);
+    text-shadow: 0 0 6px var(--cp-cyan);
+}
+
+.cp-holo-id b {
+    font-size: 20px;
+    letter-spacing: 1px;
+    color: #fff;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.cp-holo-id small {
+    font-size: 11px;
+    letter-spacing: 1.5px;
+    color: var(--cp-amber);
+}
+
+.cp-holo-pick {
+    max-width: 300px;
+    padding: 6px 8px;
+    background: rgba(0, 229, 255, 0.06);
+    color: var(--cp-text);
+    border: 1px solid var(--cp-line);
+    font: 12px var(--cp-mono);
+}
+
+.cp-holo-pick optgroup,
+.cp-holo-pick option {
+    background: #04121c;
+    color: var(--cp-text);
+}
+
+/* Corps : la spirale y est centrée verticalement */
+.cp-holo-body {
+    position: relative;
+    z-index: 3;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px 16px;
+}
+
+.cp-holo-plot {
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    transform: scale(0.94);
+    transition: opacity 0.8s ease, transform 1s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.cp-holo-plot.shown {
+    opacity: 1;
+    transform: none;
+}
+
+.cp-holo-canvas {
+    width: 100%;
+    height: 100%;
+}
+
+.cp-holo-foot {
+    position: relative;
+    z-index: 4;
+    padding: 6px 18px 9px;
+    border-top: 1px solid var(--cp-line);
+    font-size: 10px;
+    letter-spacing: 1.5px;
+    color: var(--cp-dim);
+    text-align: center;
+}
+
+/* Chargement des archives : anneaux, message, barre indéterminée */
+.cp-holo-load {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.4s ease;
+}
+
+.cp-holo-load.on {
+    opacity: 1;
+}
+
+.cp-holo-ring {
+    position: relative;
+    width: 120px;
+    height: 120px;
+}
+
+.cp-holo-ring i {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    border-top-color: var(--cp-cyan);
+    border-left-color: rgba(0, 229, 255, 0.3);
+    filter: drop-shadow(0 0 6px var(--cp-cyan));
+    animation: cp-holo-spin 1.4s linear infinite;
+}
+
+.cp-holo-ring i:nth-child(2) {
+    inset: 16px;
+    border-top-color: var(--cp-magenta);
+    border-left-color: rgba(255, 47, 168, 0.3);
+    animation-duration: 2.1s;
+    animation-direction: reverse;
+}
+
+.cp-holo-ring i:nth-child(3) {
+    inset: 34px;
+    border-top-color: var(--cp-amber);
+    border-left-color: rgba(255, 179, 71, 0.3);
+    animation-duration: 0.9s;
+}
+
+@keyframes cp-holo-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.cp-holo-load span {
+    font-size: 13px;
+    letter-spacing: 3px;
+    color: var(--cp-cyan);
+    text-shadow: 0 0 8px var(--cp-cyan);
+}
+
+.cp-holo-load span::after {
+    content: '▌';
+    margin-left: 4px;
+    animation: cp-blink 1s steps(1) infinite;
+}
+
+.cp-holo-load small {
+    font-size: 11px;
+    letter-spacing: 1px;
+    color: var(--cp-dim);
+}
+
+.cp-holo-bar {
+    position: relative;
+    width: 260px;
+    height: 3px;
+    overflow: hidden;
+    background: rgba(0, 229, 255, 0.12);
+}
+
+.cp-holo-bar::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -40%;
+    width: 40%;
+    background: linear-gradient(90deg, transparent, var(--cp-cyan), transparent);
+    animation: cp-holo-bar 1.3s ease-in-out infinite;
+}
+
+@keyframes cp-holo-bar {
+    to {
+        left: 100%;
+    }
+}
+
+.cp-holo-load.err span {
+    color: var(--cp-magenta);
+    text-shadow: 0 0 8px var(--cp-magenta);
+}
+
+.cp-holo-load.err .cp-holo-ring,
+.cp-holo-load.err .cp-holo-bar {
+    display: none;
+}
+
+/* --- Spirale de spiralPlot.js habillée aux couleurs du cockpit ---
+   (spiralPlot.js fixe certains fonds et polices en style en ligne : d'où les !important) */
+.cp-holo .spiralChart-main-panel,
+.cp-holo .spiralChart-side-panel {
+    background: transparent !important;
+}
+
+.cp-holo .spiralChart-side-panel {
+    border-color: var(--cp-line) !important;
+}
+
+.cp-holo .spiralChart-main-panel::before {
+    /* halo du plateau de projection, sous la spirale */
+    content: '';
+    position: absolute;
+    inset: 6%;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(0, 229, 255, 0.1), transparent 66%);
+    pointer-events: none;
+}
+
+.cp-holo-plot,
+.cp-holo-plot svg text,
+.cp-holo-plot .spiral-panel-content div {
+    font-family: var(--cp-mono) !important;
+}
+
+.cp-holo .spiral-btn {
+    padding: 5px 10px;
+    background: rgba(0, 229, 255, 0.07);
+    color: var(--cp-text);
+    border: 1px solid var(--cp-line);
+    font-family: var(--cp-mono);
+    font-size: 11px;
+    letter-spacing: 1px;
+    cursor: pointer;
+    transition: background 0.2s, color 0.2s, box-shadow 0.2s;
+}
+
+.cp-holo .spiral-btn:hover {
+    background: rgba(0, 229, 255, 0.22);
+    color: #fff;
+    box-shadow: 0 0 10px rgba(0, 229, 255, 0.35);
+}
+
+.cp-holo .spiral-btn small {
+    opacity: 0.5;
+}
+
+.cp-holo .panel-date {
+    color: #fff;
+    letter-spacing: 1px;
+    text-shadow: 0 0 8px rgba(0, 229, 255, 0.6);
+}
+
+.cp-holo .axis-label {
+    font-size: 10px;
+    fill: var(--cp-dim);
+    pointer-events: none;
+}
+
+.cp-holo .grid-ring {
+    fill: none;
+    stroke: var(--cp-cyan);
+    stroke-width: 1;
+    opacity: 0.18;
+    pointer-events: none;
+}
+
+.cp-holo .axis-line {
+    stroke: var(--cp-cyan);
+    stroke-width: 1;
+    stroke-dasharray: 3 3;
+    opacity: 0.22;
+    pointer-events: none;
+}
+
+.cp-holo .svg-hover-date {
+    font-weight: 900;
+    fill: rgba(0, 229, 255, 0.45);
+    text-anchor: middle;
+    pointer-events: none;
+}
+
+.cp-holo .sp-ghost-path {
+    fill: none;
+    stroke: transparent;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    cursor: pointer;
+    pointer-events: stroke;
+}
+
+.cp-holo .sp-vis-path {
+    pointer-events: none;
+}
+
+.cp-holo .svg-tooltip rect {
+    fill: rgba(2, 14, 22, 0.94);
+    stroke: rgba(0, 229, 255, 0.5);
+}
+
+.cp-holo .svg-tooltip text {
+    pointer-events: none;
+}
+
+.cp-holo .hover-value {
+    font-weight: bold;
+    text-shadow: 0 0 3px #000, 0 0 2px #000;
+}
+
+.cp-holo .blink-record {
+    animation: cp-holo-record 0.6s ease-in-out infinite;
+}
+
+@keyframes cp-holo-record {
+
+    0%,
+    100% {
+        opacity: 0.12;
+    }
+
+    50% {
+        opacity: 0.7;
+    }
+}
+
+/* Smartphone : la fenêtre occupe tout l'écran */
+@media (max-width: 760px) {
+    .cp-holo-panel {
+        width: 100vw;
+        height: 100%;
+    }
+
+    .cp-holo-head {
+        flex-wrap: wrap;
+        gap: 8px 12px;
+        padding: 10px 14px;
+    }
+
+    .cp-holo-id {
+        flex-basis: 100%;
+    }
+
+    .cp-holo-pick {
+        flex: 1;
+        max-width: none;
+    }
+
+    .cp-holo-foot {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+
+    .cp-holo.in .cp-holo-panel,
+    .cp-holo.out .cp-holo-panel {
+        animation-duration: 0.01s;
+    }
+
+    .cp-holo-panel::after {
+        animation: none;
+    }
+}
+
+/* ------------------------------------------------------------------
    Écrans moyens : le panneau droit passe sous le centre
    ------------------------------------------------------------------ */
 @media (max-width: 1180px) {

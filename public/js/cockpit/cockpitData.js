@@ -430,25 +430,31 @@
             const m = key.split(':')[0];
             /** @type {number} valeur courante brute (centre de la simulation) */
             const c = typeof s.Value === 'number' ? s.Value : 10;
-            /** @type {number} nombre de points (borné) */
-            const n = Math.min(steps, 600);
+            /** @type {number} nombre de points (borné : la spirale des archives en demande plusieurs milliers) */
+            const n = Math.max(2, Math.min(steps, 20000));
+            /** @type {number} année en millisecondes */
+            const YEAR_MS = 365.25 * DAY_MS;
             /** @type {Object[]} points simulés */
             const data = [];
             for (let i = 0; i < n; i++) {
                 /** @type {number} instant du point */
                 const t = start.getTime() + (end.getTime() - start.getTime()) * i / (n - 1);
-                /** @type {number} forme normalisée −0,5..0,5 lue dans la série mock (bouclée) */
-                const f = (shape[Math.floor(i / n * shape.length * 3) % shape.length] - lo) / ((hi - lo) || 1) - 0.5;
+                /** @type {number} forme normalisée −0,5..0,5 lue dans la série mock (bouclée, un point toutes les 2 h quelle que soit la résolution) */
+                const f = (shape[Math.floor(t / (2 * HOUR_MS)) % shape.length] - lo) / ((hi - lo) || 1) - 0.5;
                 /** @type {number} heure solaire approchée 0..24 */
                 const h = (new Date(t).getUTCHours() + new Date(t).getUTCMinutes() / 60 + 1) % 24;
                 /** @type {number} cycle jour : 1 à 14 h, −1 à 2 h */
                 const day = Math.cos((h - 14) / 24 * 2 * Math.PI);
-                /** @type {number} ensoleillement 0..1 (nul la nuit) */
-                const sun = Math.max(0, Math.sin((h - 6) / 14 * Math.PI)) * (h > 6 && h < 20 ? 1 : 0);
+                /** @type {number} cycle des saisons : 1 fin juillet, −1 fin janvier */
+                const season = Math.cos(((t / YEAR_MS) % 1 - 0.56) * 2 * Math.PI);
+                /** @type {number} lente dérive climatique (années écoulées jusqu'à aujourd'hui, ≤ 0) */
+                const years = (t - Date.now()) / YEAR_MS;
+                /** @type {number} ensoleillement 0..1 (nul la nuit, plus fort l'été) */
+                const sun = Math.max(0, Math.sin((h - 6) / 14 * Math.PI)) * (h > 6 && h < 20 ? 1 : 0) * (0.7 + 0.3 * season);
                 /** @type {number} valeur brute simulée */
                 let v;
-                if (m === 'temperature') v = c + 4 * day + 5 * f;
-                else if (m === 'humidity') v = Math.max(15, Math.min(100, c - 15 * day + 20 * f));
+                if (m === 'temperature') v = c + 4 * day + 8 * season + 5 * f + 0.03 * years;
+                else if (m === 'humidity') v = Math.max(15, Math.min(100, c - 15 * day - 8 * season + 20 * f));
                 else if (m === 'pressure') v = c + 12 * f;
                 else if (m === 'irradiance') v = 750 * sun * (0.75 + 0.5 * f);
                 else if (m === 'uv') v = 7 * sun * (0.8 + 0.4 * f);
@@ -461,6 +467,48 @@
             return {
                 metadata: { measurement: m, userUnit: s.userUnit || '', toUserUnit: s.toUserUnit || null },
                 data: data
+            };
+        }
+
+        /**
+         * Mode démo : fait répondre les routes /Range/ et /Raw/ de queryManager avec des archives
+         * simulées sur 30 ans. Seule la spirale temporelle (spiralPlot.js, qui appelle queryManager
+         * directement) en a besoin : le reste du cockpit passe par cette classe.
+         * @returns {void}
+         */
+        installMockArchive() {
+            if (!this.mock || this._archiveShim || typeof queryManager === 'undefined') return;
+            this._archiveShim = true;
+            /** @type {CockpitData} référence pour les fermetures */
+            const self = this;
+            /** @type {function(string, Object=):Promise<Object>} méthode d'origine */
+            const original = queryManager.query.bind(queryManager);
+            /** @type {Date} début des archives simulées (1er janvier, 30 ans en arrière) */
+            const first = new Date(new Date().getFullYear() - 30, 0, 1);
+            queryManager.query = async function (url, options) {
+                /** @type {RegExpMatchArray|null} route Range ou Raw d'un capteur */
+                const m = /\/query\/[^/]+\/(Range|Raw)\/([^?]+)(?:\?(.*))?$/.exec(url);
+                if (!m) return original(url, options);
+                /** @type {string} clé capteur (sensorDb) */
+                const key = decodeURIComponent(m[2]);
+                /** @type {Object} fiche courante (unités, conversion) */
+                const s = (self.sensors && Object.values(self.sensors).find(function (x) { return x.sensorDb === key; })) || {};
+                /** @type {Object} métadonnées communes, au format de l'API */
+                const meta = {
+                    first: first.toISOString(), last: new Date().toISOString(), measurement: key.split(':')[0],
+                    userUnit: s.userUnit || '', toUserUnit: s.toUserUnit || null
+                };
+                if (m[1] === 'Range') return { success: true, metadata: meta, data: [] };
+                /** @type {URLSearchParams} paramètres de la requête */
+                const q = new URLSearchParams(m[3] || '');
+                /** @type {Date} bornes demandées */
+                const a = q.get('startDate') ? new Date(q.get('startDate')) : first, b = q.get('endDate') ? new Date(q.get('endDate')) : new Date();
+                // Petite attente : laisse voir l'animation de chargement, comme avec la vraie base
+                await new Promise(function (r) { setTimeout(r, 700); });
+                /** @type {Object} série simulée */
+                const res = await self._mockSeries(Object.keys(self.sensors || {}).find(function (k) { return self.sensors[k] === s; }) || key,
+                    a, b, Number(q.get('stepCount')) || 1000);
+                return { success: true, metadata: Object.assign(meta, { first: a.toISOString(), last: b.toISOString() }), data: res.data };
             };
         }
 

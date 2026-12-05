@@ -25,6 +25,7 @@
     <script src="js/cockpit/cockpitData.js"></script>
     <script src="js/cockpit/cockpitCharts.js"></script>
     <script src="js/cockpit/cockpitDeck.js"></script>
+    <script src="js/cockpit/cockpitHolo.js"></script>
     <script src="js/cockpit/cockpit.js"></script>
 </head>
 
@@ -58,7 +59,7 @@
             <div class="cp-panel-title">CAPTEURS <span id="cp-count"></span></div>
             <input class="cp-filter" id="cp-filter" type="search" placeholder="Filtrer les capteurs…" autocomplete="off">
             <div class="cp-sensors" id="cp-sensors"></div>
-            <div class="cp-hint">Clic : analyser · Ctrl / Maj + clic : comparer</div>
+            <div class="cp-hint">Clic : analyser · Ctrl / Maj + clic : comparer · Double-clic : spirale 3D</div>
         </aside>
 
         <!-- ============ CENTRE : baie 3D + pont de slides ============ -->
@@ -110,6 +111,7 @@
                         <button type="button" data-p="1an">1 AN</button>
                     </div>
                     <button class="cp-btn" id="cp-auto" type="button" title="Faire défiler les slides automatiquement">PILOTE AUTO</button>
+                    <button class="cp-btn cp-btn-holo" id="cp-spiral" type="button" title="Projeter toutes les archives du capteur affiché en spirale 3D (plusieurs décennies)">◎ SPIRALE 3D</button>
                 </div>
                 <div class="cp-stage" id="cp-stage"></div>
                 <nav class="cp-nav" id="cp-nav" aria-label="Slides"></nav>
@@ -126,6 +128,34 @@
             <div class="cp-panel-title">SYSTÈME</div>
             <div class="cp-sys" id="cp-sys"></div>
         </aside>
+    </div>
+
+    <!-- ============ PROJECTEUR HOLOGRAPHIQUE : spirale temporelle 3D des archives (cockpitHolo.js) ============ -->
+    <div class="cp-holo" id="cp-holo" aria-hidden="true">
+        <div class="cp-holo-backdrop"></div>
+        <div class="cp-holo-beam" aria-hidden="true"></div>
+        <section class="cp-holo-panel" role="dialog" aria-modal="true" aria-labelledby="cp-holo-title">
+            <i class="cp-holo-corner tl"></i><i class="cp-holo-corner tr"></i><i class="cp-holo-corner bl"></i><i class="cp-holo-corner br"></i>
+            <header class="cp-holo-head">
+                <div class="cp-holo-id">
+                    <span>ARCHIVES · SPIRALE TEMPORELLE 3D</span>
+                    <b id="cp-holo-title">—</b>
+                    <small id="cp-holo-range">—</small>
+                </div>
+                <select class="cp-holo-pick" id="cp-holo-pick" aria-label="Capteur à projeter"></select>
+                <button class="cp-btn" id="cp-holo-close" type="button" title="Fermer (Échap)">FERMER ✕</button>
+            </header>
+            <div class="cp-holo-body" id="cp-holo-body">
+                <div class="cp-holo-plot" id="cp-holo-plot"></div>
+                <div class="cp-holo-load" id="cp-holo-load">
+                    <div class="cp-holo-ring"><i></i><i></i><i></i></div>
+                    <span id="cp-holo-msg">CONNEXION AUX ARCHIVES</span>
+                    <small id="cp-holo-sub"></small>
+                    <div class="cp-holo-bar"></div>
+                </div>
+            </div>
+            <footer class="cp-holo-foot">Glisser : orienter · Clic sur une spire : détail de la période · ▶ : faire défiler les périodes · Échap : fermer</footer>
+        </section>
     </div>
 </body>
 

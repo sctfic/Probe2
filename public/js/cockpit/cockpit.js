@@ -14,7 +14,9 @@
 //      sélection ; Ctrl/Maj + clic = sélection libre de plusieurs capteurs) ;
 //    - le pont de slides (cockpitDeck.js) qui affiche les graphiques
 //      (cockpitCharts.js) des capteurs sélectionnés ;
-//    - la fiche de la cible, le cadran de vent et l'état système à droite.
+//    - la fiche de la cible, le cadran de vent et l'état système à droite ;
+//    - la spirale 3D des archives (cockpitHolo.js), projetée devant le
+//      cockpit par le bouton « SPIRALE 3D » ou un double-clic sur un capteur.
 //
 //  Paramètres d'URL : ?station=ID (sinon la 1re station connue)
 //                     &mock=1      (démonstration sur public/mock/, sans serveur)
@@ -77,15 +79,16 @@
 
     /**
      * État de l'application.
-     * @type {{data:CockpitData|null, viewer:DavisISS3D|null, deck:SlideDeck|null, compass:Object|null,
+     * @type {{data:CockpitData|null, viewer:DavisISS3D|null, deck:SlideDeck|null, compass:Object|null, holo:HoloSpiral|null,
      *         comp:string|null, keys:string[], custom:boolean, period:string, byComp:Object<string,string[]>,
      *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean}}
+     *  holo = fenêtre holographique de la spirale 3D des archives ;
      *  comp = composant sélectionné (null = vue d'ensemble, 'custom' = sélection libre) ; keys = capteurs analysés ;
      *  byComp = capteurs de chaque composant ; series = cache des séries chargées ; lastValues = valeurs affichées (animations) ;
      *  mute = vrai pendant une sélection 3D faite par programme (rappel onSelect ignoré)
      */
     const S = {
-        data: null, viewer: null, deck: null, compass: null,
+        data: null, viewer: null, deck: null, compass: null, holo: null,
         comp: null, keys: [], custom: false, period: '7j', byComp: {},
         series: new Map(), lastValues: {}, info: null, mute: false
     };
@@ -262,6 +265,7 @@
         initViewer();
         initDeck();
         initControls();
+        initHolo();
         clock();
         setInterval(clock, 1000);
 
@@ -597,12 +601,17 @@
                 const t = document.createElement('div');
                 t.className = 'cp-tile';
                 t.dataset.key = k;
-                t.title = k + ' — Clic : analyser · Ctrl / Maj + clic : ajouter à une comparaison';
+                t.title = k + ' — Clic : analyser · Ctrl / Maj + clic : ajouter à une comparaison' +
+                    (S.data.hasHistory(k) ? ' · Double-clic : archives en spirale 3D' : '');
                 t.innerHTML = '<div class="cp-tile-top"><span class="cp-tile-name"></span><span class="cp-tile-val"><b></b><small></small></span></div><div class="cp-spark"></div>';
                 t.querySelector('.cp-tile-name').textContent = r ? r.label : k;
                 t.addEventListener('click', function (e) {
+                    if (e.detail > 1) return;             // 2e clic d'un double-clic : déjà traité au 1er
                     if (e.ctrlKey || e.shiftKey || e.metaKey) { toggleKey(k); return; }
                     selectComponent(c.id, false, S.data.hasHistory(k) ? k : null);
+                });
+                t.addEventListener('dblclick', function () {
+                    if (S.data.hasHistory(k)) S.holo.open(k);
                 });
                 g.appendChild(t);
             });
@@ -848,9 +857,69 @@
             if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () { });
             else document.exitFullscreen();
         });
-        // Échap : retour à la vue d'ensemble
+        // Échap : ferme la spirale 3D si elle est ouverte, sinon retour à la vue d'ensemble
         document.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape') selectOverview();
+            if (e.key !== 'Escape') return;
+            if (S.holo && S.holo.isOpen()) S.holo.close();
+            else selectOverview();
+        });
+    }
+
+    // =================================================================
+    //  SPIRALE 3D DES ARCHIVES (projecteur holographique)
+    // =================================================================
+
+    /**
+     * Capteur à projeter en spirale : celui de la slide affichée (courbe ou carte thermique),
+     * sinon le premier capteur à historique de la sélection, sinon la température extérieure.
+     * @returns {string|null} clé capteur (null si aucun capteur n'a d'historique)
+     */
+    function spiralKey() {
+        /** @type {RegExpMatchArray|null} capteur porté par l'id de la slide active ("courbe:clé", "heat:clé") */
+        const m = /^(?:courbe|heat):(.+)$/.exec(S.deck.activeId() || '');
+        if (m && S.data.hasHistory(m[1])) return m[1];
+        /** @type {string[]} capteurs à historique connus */
+        const all = Object.keys(S.data.sensors || {}).filter(function (k) { return S.data.hasHistory(k); });
+        return S.keys.find(function (k) { return S.data.hasHistory(k); }) ||
+            (all.indexOf('temperature:outTemp') >= 0 ? 'temperature:outTemp' : all[0] || null);
+    }
+
+    /** Crée la fenêtre de la spirale et son bouton d'ouverture. @returns {void} */
+    function initHolo() {
+        S.data.installMockArchive();                      // mode démo uniquement : archives simulées sur 30 ans
+        /** @type {boolean} la 3D tournait avant l'ouverture (rotation reprise à la fermeture) */
+        let rotating = false;
+        S.holo = new HoloSpiral($('cp-holo'), {
+            url: function (k) { return '/query/' + S.data.stationId + '/Raw/' + S.data.dbRef(k); },
+            label: function (k) { const r = S.data.reading(k); return r ? r.label : k; },
+            choices: function () {
+                /** @type {HoloChoice[]} capteurs à historique, dans l'ordre des composants */
+                const list = [];
+                COMPONENTS.forEach(function (c) {
+                    (S.byComp[c.id] || []).forEach(function (k) {
+                        if (!S.data.hasHistory(k)) return;
+                        /** @type {Object|null} lecture (libellé) */
+                        const r = S.data.reading(k);
+                        list.push({ key: k, label: r ? r.label : k, group: c.name });
+                    });
+                });
+                return list;
+            },
+            onOpen: function () {
+                // Le cockpit passe au second plan : slides figées, 3D immobile (moins de calcul)
+                S.deck.paused = true;
+                rotating = $('cp-rotate').classList.contains('on');
+                S.viewer.setAutoRotate(false);
+            },
+            onClose: function () {
+                S.deck.paused = false;
+                if (rotating) S.viewer.setAutoRotate(true);
+            }
+        });
+        $('cp-spiral').addEventListener('click', function () {
+            /** @type {string|null} capteur à projeter */
+            const k = spiralKey();
+            if (k) S.holo.open(k);
         });
     }
 

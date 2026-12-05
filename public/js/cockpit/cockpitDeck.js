@@ -71,6 +71,8 @@
             this.lastWheel = 0;
             /** @type {number} identifiant du minuteur de redessin après redimensionnement */
             this.resizeTimer = 0;
+            /** @type {boolean} vrai quand une fenêtre passe devant le pont (flèches et pilote auto suspendus) */
+            this.paused = false;
             this._bind();
         }
 
@@ -172,7 +174,7 @@
             this.autoTimer = 0;
             /** @type {SlideDeck} référence */
             const self = this;
-            if (on) this.autoTimer = setInterval(function () { self.next(); }, ms || 9000);
+            if (on) this.autoTimer = setInterval(function () { if (!self.paused) self.next(); }, ms || 9000);
         }
 
         /** Id de la slide active. @returns {string|null} */
@@ -279,7 +281,7 @@
             /** @type {SlideDeck} référence */
             const self = this;
             document.addEventListener('keydown', function (e) {
-                if (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return;
+                if (self.paused || (e.target && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName))) return;
                 if (e.key === 'ArrowRight') self.next();
                 else if (e.key === 'ArrowLeft') self.prev();
             });
