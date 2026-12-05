@@ -199,6 +199,67 @@
         }
 
         /**
+         * Série JOURNALIÈRE d'un capteur : pour chaque jour, moyenne, minimum et maximum (route Candle).
+         * Sert aux longues périodes : une fenêtre d'une journée entière évite le repliement du cycle
+         * jour / nuit (avec ~12 h par point, les fenêtres glissent entre le jour et la nuit et le
+         * rayonnement ou l'UV dessinent des dents de scie sans signification).
+         * Chaque point est placé à midi du jour qu'il résume.
+         * @param {string} key clé capteur
+         * @param {Date} start début @param {Date} end fin
+         * @returns {Promise<Series>} points { date, value: moyenne, lo: minimum, hi: maximum }
+         */
+        async daily(key, start, end) {
+            /** @type {number} nombre de jours (un point par jour : fenêtres de 86 400 s) */
+            const days = Math.max(1, Math.round((end - start) / DAY_MS));
+            if (this.mock) return this._mockDaily(key, start, end, days);
+            /** @type {Object} réponse brute { metadata, data:[{d, Open, High, Low, Close, Mean, Count}] } (d = début du jour) */
+            const res = await queryManager.query('/query/' + this.stationId + '/Candle/' + this.dbRef(key) + '?stepCount=' + days +
+                '&startDate=' + iso(start) + '&endDate=' + iso(end), { cacheDuration: 5 * 60 * 1000 });
+            /** @type {Object} métadonnées */
+            const md = res.metadata || {};
+            /** @type {function(*):*} conversion vers l'unité utilisateur */
+            const conv = toFn(md.toUserUnit);
+            /** @type {number} demi-fenêtre (ms) : le point est centré sur la période qu'il résume */
+            const half = (md.intervalSeconds || 86400) * 500;
+            return {
+                key: key,
+                label: this._label(key),
+                unit: md.userUnit || (this.sensors && this.sensors[key] && this.sensors[key].userUnit) || '',
+                measurement: typeof md.measurement === 'string' ? md.measurement : key.split(':')[0],
+                points: (res.data || []).map(function (r) {
+                    /** @type {number} extrêmes convertis : une conversion peut être décroissante (ex. UV en « minutes avant
+                     *  coup de soleil » : index 0 → 300 min), on les réordonne donc après conversion */
+                    const a = Number(conv(r.Low)), b = Number(conv(r.High));
+                    return { date: new Date(new Date(r.d).getTime() + half), value: Number(conv(r.Mean)), lo: Math.min(a, b), hi: Math.max(a, b) };
+                }).filter(function (p) { return isFinite(p.value) && isFinite(p.lo) && isFinite(p.hi); })
+                    .sort(function (a, b) { return a.date - b.date; })
+            };
+        }
+
+        /**
+         * Mode démo : série journalière (moyenne / min / max) calculée sur une simulation horaire.
+         * @param {string} key @param {Date} start @param {Date} end @param {number} days nombre de jours
+         * @returns {Promise<Series>}
+         */
+        async _mockDaily(key, start, end, days) {
+            /** @type {Series} série horaire simulée, convertie */
+            const h = await this.series(key, start, end, days * 24);
+            /** @type {Map<number,number[]>} valeurs par jour (minuit local → valeurs) */
+            const byDay = new Map();
+            h.points.forEach(function (p) {
+                /** @type {number} minuit local du jour */
+                const d = new Date(p.date); d.setHours(0, 0, 0, 0);
+                (byDay.get(d.getTime()) || byDay.set(d.getTime(), []).get(d.getTime())).push(p.value);
+            });
+            h.points = Array.from(byDay.entries()).map(function (e) {
+                /** @type {number[]} valeurs du jour */
+                const v = e[1];
+                return { date: new Date(e[0] + DAY_MS / 2), value: v.reduce(function (a, b) { return a + b; }, 0) / v.length, lo: Math.min.apply(null, v), hi: Math.max.apply(null, v) };
+            }).sort(function (a, b) { return a.date - b.date; });
+            return h;
+        }
+
+        /**
          * Plusieurs séries alignées (route Raws).
          * @param {string[]} keys clés capteurs
          * @param {Date} start @param {Date} end @param {number} [steps=480]

@@ -63,15 +63,16 @@
 
     /**
      * Périodes d'analyse.
-     * @type {Object<string,{label:string, ms:number, shift:number, shiftLabel:string, steps:number, wind:string}>}
+     * @type {Object<string,{label:string, ms:number, shift:number, shiftLabel:string, steps:number, wind:string, daily:boolean}>}
      *  ms = durée affichée, shift = décalage de la courbe de comparaison, steps = points demandés,
-     *  wind = même période au format de Wind.js (loadWindPlots / getStartDate : "7d", "30d"…)
+     *  wind = même période au format de Wind.js (loadWindPlots / getStartDate : "7d", "30d"…),
+     *  daily = un point par JOUR (moyenne + min/max du jour) au lieu de « steps » points
      */
     const PERIODS = {
-        '24h': { label: '24 heures', ms: DAY, shift: DAY, shiftLabel: 'J-1', steps: 288, wind: '1d' },
-        '7j': { label: '7 jours', ms: 7 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 480, wind: '7d' },
-        '30j': { label: '30 jours', ms: 30 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 720, wind: '30d' },
-        '1an': { label: '1 an', ms: 365 * DAY, shift: 7 * DAY, shiftLabel: 'S-1', steps: 730, wind: '365d' }
+        '24h': { label: '24 heures', ms: DAY, shift: DAY, shiftLabel: 'J-1', steps: 288, wind: '1d', daily: false },
+        '7j': { label: '7 jours', ms: 7 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 480, wind: '7d', daily: false },
+        '30j': { label: '30 jours', ms: 30 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 720, wind: '30d', daily: false },
+        '1an': { label: '1 an', ms: 365 * DAY, shift: 7 * DAY, shiftLabel: 'S-1', steps: 730, wind: '365d', daily: true }
     };
 
     /** @type {string[]} identifiants fixes utilisés par Wind.js dans la slide « Vent » */
@@ -238,8 +239,15 @@
         if (!S.series.has(ck)) {
             /** @type {number} maintenant */
             const now = Date.now();
+            /** @type {Date} bornes : période + décalage de comparaison, jusqu'aux prévisions (+2 jours) */
+            const a = new Date(now - P.ms - P.shift), b = new Date(now + 2 * DAY);
             /** @type {Promise<Series>} chargement (retiré du cache en cas d'échec) */
-            const p = S.data.series(key, new Date(now - P.ms - P.shift), new Date(now + 2 * DAY), Math.round(P.steps * (1 + P.shift / P.ms)));
+            let p;
+            if (!P.daily) p = S.data.series(key, a, b, Math.round(P.steps * (1 + P.shift / P.ms)));
+            // Longue période : un point par jour entier (sinon les fenêtres de ~12 h glissent entre jour et nuit).
+            // Pluie : cumul du jour (le serveur somme la pluie) ; autres capteurs : moyenne + min / max du jour.
+            else if (/^rain:/i.test(key)) p = S.data.series(key, d3.timeDay.floor(a), b, Math.round((b - d3.timeDay.floor(a)) / DAY));
+            else p = S.data.daily(key, d3.timeDay.floor(a), b);
             p.catch(function () { S.series.delete(ck); });
             S.series.set(ck, p);
         }
@@ -521,7 +529,9 @@
                         /** @type {Series|null} série du capteur */
                         const s = list[num.indexOf(k)] || null;
                         /** @type {number[]} min / max sur la période */
-                        const ext = s ? d3.extent(s.points.filter(function (p) { return p.date >= t0; }), function (p) { return p.value; }) : [undefined, undefined];
+                        /** @type {Object[]} points de la période (séries journalières : min / max du jour dans lo / hi) */
+                        const sp = s ? s.points.filter(function (p) { return p.date >= t0; }) : [];
+                        const ext = s ? [d3.min(sp, function (p) { return p.lo !== undefined ? p.lo : p.value; }), d3.max(sp, function (p) { return p.hi !== undefined ? p.hi : p.value; })] : [undefined, undefined];
                         /** @type {*} valeur affichée (les vecteurs ne sont pas des nombres) */
                         let v = r ? r.value : null;
                         if (v && typeof v === 'object') v = '—';
@@ -562,7 +572,10 @@
                 render: async function (el) {
                     /** @type {Series[]} séries (échecs ignorés) */
                     const list = (await Promise.all(num.map(function (k) { return getSeries(k).catch(function () { return null; }); }))).filter(Boolean);
-                    return CockpitCharts.compare(el, { series: list, domain: domainOf(list) });
+                    /** @type {Chart} graphique (son dessin vide la slide : le bouton est ajouté après) */
+                    const chart = CockpitCharts.compare(el, { series: list, domain: domainOf(list) });
+                    el.appendChild(plotsButton(num));
+                    return chart;
                 }
             });
         }
@@ -627,6 +640,30 @@
             },
             show: function () { el.classList.remove('play'); }
         };
+    }
+
+    /**
+     * Bouton « ouvrir dans plotsChart.html » (graphique 2D complet des capteurs comparés, nouvel onglet).
+     * Même adresse que le menu « Ouvrir dans un nouvel onglet 2D » du tableau de bord :
+     * plotsChart.html?station=ID&sensorList=réf1,réf2 (références base, sans les vecteurs).
+     * @param {string[]} keys capteurs comparés
+     * @returns {HTMLButtonElement}
+     */
+    function plotsButton(keys) {
+        /** @type {string[]} références base (sensorDb) distinctes, vecteurs exclus */
+        const refs = keys.map(function (k) { return S.data.dbRef(k); })
+            .filter(function (r, i, all) { return r && !/^vector:/.test(r) && all.indexOf(r) === i; });
+        /** @type {HTMLButtonElement} bouton */
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'cp-btn cp-open-2d';
+        b.textContent = '↗ OUVRIR EN 2D';
+        b.title = 'Ouvrir ces capteurs dans plotsChart.html (nouvel onglet)';
+        b.addEventListener('click', function (e) {
+            e.stopPropagation();
+            window.open('plotsChart.html?station=' + encodeURIComponent(S.data.stationId) + '&sensorList=' + refs.join(','), '_blank');
+        });
+        return b;
     }
 
     /**

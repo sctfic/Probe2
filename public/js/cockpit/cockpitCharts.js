@@ -250,6 +250,8 @@
     /**
      * Courbe d'un capteur sur la période, avec la courbe de la période précédente
      * (veille ou semaine précédente) en fantôme et l'écart coloré entre les deux.
+     * Série journalière (points avec lo / hi) : la courbe est la moyenne du jour et une bande
+     * translucide montre la plage minimum – maximum de chaque jour.
      * @param {HTMLElement} el conteneur
      * @param {{series:Series, domain:Date[], shift:number, shiftLabel:string}} m
      *        série (chargée depuis domain[0] − shift), période affichée, décalage de comparaison (ms)
@@ -269,10 +271,13 @@
         const iw = F.w - M.l - M.r, ih = F.h - M.t - M.b;
         /** @type {boolean} cumul de pluie : tracé en escalier, axe depuis 0 */
         const rain = s.measurement === 'rain';
-        /** @type {{date:Date,value:number,prev:number|null}[]} points + valeur de la période précédente au même instant */
-        const P = pts.map(function (p) { return { date: p.date, value: p.value, prev: valueAt(s.points, p.date.getTime() - m.shift) }; });
-        /** @type {number[]} toutes les valeurs visibles (courbe + fantôme) */
-        const all = P.map(function (p) { return p.value; }).concat(P.filter(function (p) { return p.prev !== null; }).map(function (p) { return p.prev; }));
+        /** @type {boolean} série journalière : plage min / max du jour disponible */
+        const band = pts[0].lo !== undefined;
+        /** @type {{date:Date,value:number,lo:number,hi:number,prev:number|null}[]} points + valeur de la période précédente au même instant */
+        const P = pts.map(function (p) { return { date: p.date, value: p.value, lo: band ? p.lo : p.value, hi: band ? p.hi : p.value, prev: valueAt(s.points, p.date.getTime() - m.shift) }; });
+        /** @type {number[]} toutes les valeurs visibles (courbe, plage du jour, fantôme) */
+        const all = P.map(function (p) { return p.lo; }).concat(P.map(function (p) { return p.hi; }))
+            .concat(P.filter(function (p) { return p.prev !== null; }).map(function (p) { return p.prev; }));
         /** @type {Object} échelles */
         const x = d3.scaleTime().domain(m.domain).range([0, iw]);
         const y = d3.scaleLinear().domain(rain ? [0, d3.max(all) || 1] : d3.extent(all)).nice(5).range([ih, 0]);
@@ -295,6 +300,11 @@
         const body = g.append('g').attr('clip-path', R.clip);
         /** @type {{date:Date,value:number,prev:number}[]} points ayant une valeur précédente */
         const D = P.filter(function (p) { return p.prev !== null; });
+        if (band) {
+            // Plage minimum – maximum de chaque jour, sous tout le reste
+            body.append('path').attr('fill', COL.cyan).attr('fill-opacity', 0.14)
+                .attr('d', d3.area().curve(curve).x(function (p) { return x(p.date); }).y0(function (p) { return y(p.lo); }).y1(function (p) { return y(p.hi); })(P));
+        }
 
         if (D.length > 1) {
             // Écart à la période précédente : technique des 2 découpes (au-dessus / au-dessous de la courbe)
@@ -328,10 +338,12 @@
         if (past.length && futur.length) futur = [past[past.length - 1]].concat(futur);
         /** @type {function} générateur de ligne */
         const ln = d3.line().curve(curve).x(function (p) { return x(p.date); }).y(function (p) { return y(p.value); });
-        body.append('path').attr('d', ln(past)).attr('fill', 'none').attr('stroke', COL.cyan).attr('stroke-width', 2.2).attr('filter', F.glow);
+        // Tracés fins et nets : halo large et transparent dessous (sans filtre de flou), trait de 1,4 px dessus
+        body.append('path').attr('d', ln(past)).attr('fill', 'none').attr('stroke', COL.cyan).attr('stroke-width', 5).attr('stroke-opacity', 0.12).attr('stroke-linejoin', 'round');
+        body.append('path').attr('d', ln(past)).attr('fill', 'none').attr('stroke', COL.cyan).attr('stroke-width', 1.4).attr('stroke-linejoin', 'round');
         if (futur.length > 1) {
-            body.append('path').attr('d', ln(futur)).attr('fill', 'none').attr('stroke', COL.magenta).attr('stroke-width', 1.6)
-                .attr('stroke-dasharray', '5 4').attr('filter', F.glow);
+            body.append('path').attr('d', ln(futur)).attr('fill', 'none').attr('stroke', COL.magenta).attr('stroke-width', 1.2)
+                .attr('stroke-dasharray', '5 4');
         }
         if (now >= m.domain[0] && now <= m.domain[1]) {
             body.append('line').attr('x1', x(now)).attr('x2', x(now)).attr('y1', 0).attr('y2', ih)
@@ -340,17 +352,21 @@
 
         // Repères min / max / dernière valeur
         /** @type {Object} extrêmes */
-        const pMin = d3.least(P, function (p) { return p.value; }), pMax = d3.greatest(P, function (p) { return p.value; });
+        const pMin = d3.least(P, function (p) { return p.lo; }), pMax = d3.greatest(P, function (p) { return p.hi; });
         /** @type {Object} dernier point passé */
         const last = past.length ? past[past.length - 1] : P[P.length - 1];
         /** @type {Object} groupe des repères */
         const marks = g.append('g');
-        [[pMax, COL.amber, 'MAX ', -10], [pMin, COL.green, 'MIN ', 18]].forEach(function (k) {
-            /** @type {Object} repère */
-            const mk = marks.append('g').attr('class', 'cp-mark').attr('transform', 'translate(' + x(k[0].date) + ',' + y(k[0].value) + ')');
-            mk.append('circle').attr('r', 3).attr('fill', k[1]);
-            mk.append('text').attr('y', k[3]).attr('text-anchor', x(k[0].date) > iw - 60 ? 'end' : x(k[0].date) < 60 ? 'start' : 'middle')
-                .attr('fill', k[1]).attr('font-size', 11).text(k[2] + nf(k[0].value) + ' ' + s.unit);
+        [[pMax, pMax.hi, COL.amber, 'MAX ', -10], [pMin, pMin.lo, COL.green, 'MIN ', 18]].forEach(function (k) {
+            /** @type {Object} repère (k = point, valeur extrême, couleur, libellé, décalage du texte) */
+            const mk = marks.append('g').attr('class', 'cp-mark').attr('transform', 'translate(' + x(k[0].date) + ',' + y(k[1]) + ')');
+            mk.append('circle').attr('r', 3).attr('fill', k[2]);
+            // Texte au-dessus ou au-dessous du point, mais toujours dans la zone de tracé (jamais sur un axe)
+            /** @type {number} position verticale du point */
+            const py = y(k[1]);
+            mk.append('text').attr('y', py + k[4] > ih - 4 ? -10 : py + k[4] < 10 ? 18 : k[4])
+                .attr('text-anchor', x(k[0].date) > iw - 60 ? 'end' : x(k[0].date) < 60 ? 'start' : 'middle')
+                .attr('fill', k[2]).attr('font-size', 11).text(k[3] + nf(k[1]) + ' ' + s.unit);
         });
         /** @type {Object} point « dernière valeur » qui pulse */
         const head = marks.append('g').attr('class', 'cp-mark cp-pulse').attr('transform', 'translate(' + x(last.date) + ',' + y(last.value) + ')');
@@ -363,17 +379,25 @@
         // Légende
         /** @type {Object} légende en haut à gauche */
         const lg = F.svg.append('g').attr('class', 'cp-legend').attr('transform', 'translate(' + (M.l + 4) + ',13)');
-        lg.append('text').attr('fill', COL.cyan).text('━ ' + s.label + (s.unit ? ' (' + s.unit + ')' : ''));
-        if (D.length > 1) {
-            lg.append('text').attr('x', 260).attr('fill', COL.amber).text('▮ > ' + m.shiftLabel);
-            lg.append('text').attr('x', 330).attr('fill', COL.green).text('▮ < ' + m.shiftLabel);
-        }
+        /** @type {string[][]} éléments de la légende [texte, couleur] */
+        const items = [['━ ' + s.label + (band ? ' · moyenne du jour' : '') + (s.unit ? ' (' + s.unit + ')' : ''), COL.cyan]];
+        if (D.length > 1) items.push(['▮ > ' + m.shiftLabel, COL.amber], ['▮ < ' + m.shiftLabel, COL.green]);
+        if (band) items.push(['▒ min – max du jour', COL.text]);
+        /** @type {number} abscisse du prochain élément (chaque texte est placé après le précédent, selon sa largeur réelle) */
+        let lx = 0;
+        items.forEach(function (it) {
+            /** @type {Object} texte */
+            const t = lg.append('text').attr('x', lx).attr('fill', it[1]).text(it[0]);
+            lx += (t.node().getComputedTextLength() || it[0].length * 6.5) + 16;
+        });
 
         crosshair(g, iw, ih, x, function (d) {
             /** @type {number|null} valeur et valeur précédente au pointeur */
             const v = valueAt(P, d.getTime()), pv = valueAt(s.points, d.getTime() - m.shift);
+            /** @type {Object|undefined} jour pointé (séries journalières) */
+            const day = band ? d3.least(P, function (p) { return Math.abs(p.date - d); }) : undefined;
             return [
-                v === null ? null : { y: y(v), color: COL.cyan, text: nf(v) + ' ' + s.unit },
+                v === null ? null : { y: y(v), color: COL.cyan, text: nf(v) + ' ' + s.unit + (day ? ' (min ' + nf(day.lo) + ' · max ' + nf(day.hi) + ')' : '') },
                 pv === null ? null : { y: y(pv), color: COL.white, text: m.shiftLabel + ' : ' + nf(pv) + ' ' + s.unit }
             ];
         });
@@ -657,7 +681,7 @@
             .call(d3.axisBottom(x).ticks(Math.max(3, Math.round(iw / 110))).tickSize(4).tickFormat(timeTick));
         /** @type {Object[]} chemins des courbes */
         const paths = S.map(function (o) {
-            return g.append('path').attr('fill', 'none').attr('stroke', o.color).attr('stroke-width', 1.8).attr('filter', F.glow)
+            return g.append('path').attr('fill', 'none').attr('stroke', o.color).attr('stroke-width', 1.3).attr('stroke-linejoin', 'round')
                 .attr('d', d3.line().curve(d3.curveMonotoneX).x(function (p) { return x(p.date); }).y(function (p) { return y(nz(o, p.value)); })(o.pts));
         });
         /** @type {Object} légende sur 2 colonnes */

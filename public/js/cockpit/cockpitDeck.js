@@ -91,7 +91,7 @@
             this.slides.forEach(function (s, i) {
                 s.el.classList.add('leave');
                 s.el.style.transitionDelay = (i * 40) + 'ms';
-                s.el.style.transform = 'translate(-50%,-50%) translate3d(' + ((i - self.active) * 30) + '%, 40%, -1600px) rotateX(-55deg) rotateY(' + ((i - self.active) * 25) + 'deg)';
+                s.el.style.transform = 'translate3d(' + ((i - self.active) * 30) + '%, 40%, -1600px) rotateX(-55deg) rotateY(' + ((i - self.active) * 25) + 'deg)';
                 s.el.style.opacity = '0';
                 setTimeout(function () { s.el.remove(); }, 900 + i * 40);
             });
@@ -110,7 +110,7 @@
                 el.querySelector('h3').textContent = def.title;
                 el.querySelector('.cp-slide-sub').textContent = def.sub || '';
                 if (def.tag) el.querySelector('.cp-slide-tag').textContent = def.tag;
-                el.style.transform = 'translate(-50%,-50%) translate3d(' + ((i - 1) * 60) + '%, -30%, -2400px) rotateX(70deg) rotateY(' + (i * 18 - 20) + 'deg)';
+                el.style.transform = 'translate3d(' + ((i - 1) * 60) + '%, -30%, -2400px) rotateX(70deg) rotateY(' + (i * 18 - 20) + 'deg)';
                 el.style.opacity = '0';
                 /** @type {SlideRec} enregistrement */
                 const rec = { def: def, el: el, body: el.querySelector('.cp-slide-body'), chart: null, played: false };
@@ -201,11 +201,12 @@
                 s.el.classList.toggle('side', o !== 0);
                 s.el.classList.toggle('far', d > 2);
                 if (o === 0) {
-                    s.el.style.transform = 'translate(-50%,-50%) translate3d(0, 0, 60px) rotateY(0deg)';
+                    // Slide active : AUCUNE transformation, pour un rendu net (pas de rééchantillonnage du texte ni des tracés)
+                    s.el.style.transform = 'none';
                 } else {
                     /** @type {number} décalage horizontal (% de la largeur d'une slide) */
                     const tx = Math.sign(o) * ((narrow ? 46 : 58) + (d - 1) * (narrow ? 14 : 22));
-                    s.el.style.transform = 'translate(-50%,-50%) translate3d(' + tx + '%, 0, ' + (-180 - d * 140) + 'px) rotateY(' + (-Math.sign(o) * (52 + d * 6)) + 'deg)';
+                    s.el.style.transform = 'translate3d(' + tx + '%, 0, ' + (-180 - d * 140) + 'px) rotateY(' + (-Math.sign(o) * (52 + d * 6)) + 'deg)';
                 }
                 s.el.style.opacity = d > 3 ? '0' : String(1 - d * 0.18);
                 s.el.style.zIndex = String(100 - d);
