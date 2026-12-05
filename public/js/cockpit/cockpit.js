@@ -115,17 +115,18 @@
      * État de l'application.
      * @type {{data:CockpitData|null, viewer:DavisISS3D|null, deck:SlideDeck|null, compass:Object|null, holo:HoloSpiral|null,
      *         comp:string|null, keys:string[], custom:boolean, period:string, byComp:Object<string,string[]>,
-     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean, listSig:string}}
+     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean, listSig:string, focus:string|null}}
      *  holo = fenêtre holographique de la spirale 3D des archives ;
      *  comp = composant sélectionné (null = vue d'ensemble, 'custom' = sélection libre) ; keys = capteurs analysés ;
      *  byComp = capteurs de chaque composant ; series = cache des séries chargées ; lastValues = valeurs affichées (animations) ;
      *  mute = vrai pendant une sélection 3D faite par programme (rappel onSelect ignoré) ;
-     *  listSig = signature (clés triées) des capteurs affichés dans la liste
+     *  listSig = signature (clés triées) des capteurs affichés dans la liste ;
+     *  focus = capteur choisi dans la liste (sa courbe s'affiche d'abord, la carte thermique le montre)
      */
     const S = {
         data: null, viewer: null, deck: null, compass: null, holo: null,
         comp: null, keys: [], custom: false, period: '7j', byComp: {},
-        series: new Map(), lastValues: {}, info: null, mute: false, listSig: ''
+        series: new Map(), lastValues: {}, info: null, mute: false, listSig: '', focus: null
     };
 
     /**
@@ -437,7 +438,7 @@
      * @returns {void}
      */
     function selectOverview(fromViewer) {
-        S.comp = null; S.custom = false;
+        S.comp = null; S.custom = false; S.focus = null;
         S.keys = OVERVIEW.filter(function (k) { return S.data.sensors && S.data.sensors[k]; });
         if (!fromViewer && S.viewer.getSelected()) select3d(null);
         afterSelect('VUE D\'ENSEMBLE', null);
@@ -456,6 +457,7 @@
         const c = compById(id);
         if (!c) return;
         S.comp = id; S.custom = false;
+        S.focus = focusKey || null;
         S.keys = (S.byComp[id] || []).slice();
         if (!fromViewer) {
             /** @type {Object|null} sélection 3D actuelle */
@@ -471,7 +473,7 @@
      * @param {string} key clé capteur @returns {void}
      */
     function toggleKey(key) {
-        if (!S.custom) { S.keys = []; S.custom = true; S.comp = 'custom'; }
+        if (!S.custom) { S.keys = []; S.custom = true; S.comp = 'custom'; S.focus = null; }
         /** @type {number} position du capteur dans la sélection */
         const i = S.keys.indexOf(key);
         if (i >= 0) S.keys.splice(i, 1); else S.keys.push(key);
@@ -580,14 +582,16 @@
             });
         }
         if (num.length && S.period !== '24h') {
-            /** @type {Object|null} lecture du capteur principal */
-            const r0 = S.data.reading(num[0]);
+            /** @type {string} capteur de la carte thermique : celui choisi dans la liste, sinon le 1er du groupe */
+            const hk = S.focus && S.keys.indexOf(S.focus) >= 0 && S.data.hasHistory(S.focus) ? S.focus : num[0];
+            /** @type {Object|null} lecture du capteur de la carte */
+            const r0 = S.data.reading(hk);
             defs.push({
-                id: 'heat:' + num[0], title: 'Carte thermique', tag: 'THERMIQUE',
-                sub: (r0 ? r0.label : num[0]) + ' · moyenne horaire · une ligne par ' + (P.ms > 60 * DAY ? 'semaine' : 'jour') + ' · ' + P.label,
+                id: 'heat:' + hk, title: 'Carte thermique', tag: 'THERMIQUE',
+                sub: (r0 ? r0.label : hk) + ' · moyenne horaire · une ligne par ' + (P.ms > 60 * DAY ? 'semaine' : 'jour') + ' · ' + P.label,
                 render: async function (el) {
                     /** @type {{weekly:boolean, domain:Date[], series:Promise<Series>}} série horaire */
-                    const h = getHeatSeries(num[0]);
+                    const h = getHeatSeries(hk);
                     return CockpitCharts.heatmap(el, { series: await h.series, domain: h.domain, weekly: h.weekly });
                 }
             });
