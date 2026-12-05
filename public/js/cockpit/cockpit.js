@@ -59,15 +59,44 @@
 
     /**
      * Périodes d'analyse.
-     * @type {Object<string,{label:string, ms:number, shift:number, shiftLabel:string, steps:number}>}
-     *  ms = durée affichée, shift = décalage de la courbe de comparaison, steps = points demandés
+     * @type {Object<string,{label:string, ms:number, shift:number, shiftLabel:string, steps:number, wind:string}>}
+     *  ms = durée affichée, shift = décalage de la courbe de comparaison, steps = points demandés,
+     *  wind = même période au format de Wind.js (loadWindPlots / getStartDate : "7d", "30d"…)
      */
     const PERIODS = {
-        '24h': { label: '24 heures', ms: DAY, shift: DAY, shiftLabel: 'J-1', steps: 288 },
-        '7j': { label: '7 jours', ms: 7 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 480 },
-        '30j': { label: '30 jours', ms: 30 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 720 },
-        '1an': { label: '1 an', ms: 365 * DAY, shift: 7 * DAY, shiftLabel: 'S-1', steps: 730 }
+        '24h': { label: '24 heures', ms: DAY, shift: DAY, shiftLabel: 'J-1', steps: 288, wind: '1d' },
+        '7j': { label: '7 jours', ms: 7 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 480, wind: '7d' },
+        '30j': { label: '30 jours', ms: 30 * DAY, shift: DAY, shiftLabel: 'J-1', steps: 720, wind: '30d' },
+        '1an': { label: '1 an', ms: 365 * DAY, shift: 7 * DAY, shiftLabel: 'S-1', steps: 730, wind: '365d' }
     };
+
+    /** @type {string[]} identifiants fixes utilisés par Wind.js dans la slide « Vent » */
+    const WIND_IDS = ['windRoses-container', 'vector-container', 'prob-rose-container', 'speed-rose-container', 'first-date', 'last-date'];
+
+    /** @type {number} vitesse du bandeau défilant des valeurs instantanées (pixels par seconde) */
+    const TICKER_SPEED = 40;
+
+    /**
+     * Date de début d'une période au format de Wind.js (ex. "7d" → minuit il y a 7 jours, ISO sans millisecondes).
+     * Wind.js l'attend en fonction globale (définie aussi par wind.html et dashboard.js) : elle sert
+     * quand on dézoome les vecteurs par un double-clic.
+     * @param {string|number} period durée ("1d", "7d", "30d", "365d"…, ou secondes)
+     * @returns {string}
+     */
+    if (typeof window.getStartDate !== 'function') {
+        window.getStartDate = function (period) {
+            /** @type {Object<string,number>} secondes par unité */
+            const U = { y: 365 * 86400, M: 30 * 86400, w: 7 * 86400, d: 86400, h: 3600, m: 60 };
+            /** @type {RegExpMatchArray|null} nombre et unité */
+            const m = typeof period === 'string' ? /^(\d+(?:\.\d+)?)([yMwdhm])$/.exec(period) : null;
+            /** @type {number} durée en secondes */
+            const sec = m ? Number(m[1]) * U[m[2]] : Number(period) || 0;
+            /** @type {Date} début, ramené à minuit */
+            const d = new Date(Date.now() - sec * 1000);
+            d.setHours(0, 0, 0, 0);
+            return d.toISOString().split('.')[0] + 'Z';
+        };
+    }
 
     /** @type {string[]} capteurs de la vue d'ensemble (sans sélection), s'ils existent */
     const OVERVIEW = ['temperature:outTemp', 'humidity:outHumidity', 'pressure:barometer', 'speed:Wind', 'rain:rainFall', 'irradiance:solar'];
@@ -260,6 +289,8 @@
         }
         bootLog('> LIAISON STATION ' + S.data.stationId + ' …');
         $('cp-mode').textContent = MOCK ? 'SIMULATION' : 'LIVE';
+        // Mode démo : les graphiques repris de Wind.js et spiralPlot.js interrogent eux-mêmes l'API
+        S.data.installMockQueries();
         $('cp-mode').classList.toggle('sim', MOCK);
 
         initViewer();
@@ -481,23 +512,9 @@
         });
         if (wind) {
             defs.push({
-                id: 'rose', title: 'Rose des vents', sub: P.label + ' · fréquence et vitesse par secteur', tag: 'RADAR',
-                render: async function (el) {
-                    return CockpitCharts.rose(el, await S.data.windRose(new Date(Date.now() - P.ms), new Date()));
-                }
-            });
-            defs.push({
-                id: 'vecteurs', title: 'Vecteurs de vent', sub: P.label + ' · vitesse et sens du vent', tag: 'VECTEURS',
-                render: async function (el) {
-                    /** @type {Date} bornes */
-                    const a = new Date(Date.now() - P.ms), b = new Date();
-                    /** @type {Object[]} vent moyen et rafales (une absence ne bloque pas l'autre) */
-                    const v = await Promise.all([
-                        S.data.vectors('Wind', a, b).catch(function () { return { unit: '', points: [] }; }),
-                        S.data.vectors('Gust', a, b).catch(function () { return { unit: '', points: [] }; })
-                    ]);
-                    return CockpitCharts.vectors(el, { wind: v[0], gust: v[1], domain: [a, b] });
-                }
+                id: 'vent', title: 'Vent · roses et vecteurs', tag: 'VENT',
+                sub: P.label + ' · glisser sur les vecteurs = zoom · double-clic = dézoom',
+                render: function (el) { return windChart(el, P); }
             });
         }
         if (num.length >= 2) {
@@ -532,6 +549,68 @@
             });
         }
         S.deck.setSlides(defs, keepId);
+    }
+
+    /**
+     * Slide « Vent » : les deux roses des vents et les vecteurs de vent de Wind.js, disposés comme
+     * dans wind.html (roses en haut, vecteurs en bas). Glisser sur les vecteurs = zoom sur la plage
+     * (les roses suivent), double-clic = dézoom, ▶ = lecture des vecteurs un par un.
+     * @param {HTMLElement} el corps de la slide
+     * @param {Object} P période d'analyse (PERIODS)
+     * @returns {Promise<Chart>} graphique (play : pétales et flèches apparaissent ; show : état final)
+     */
+    async function windChart(el, P) {
+        // Wind.js retrouve ses zones par des id fixes : une ancienne slide « Vent » encore présente
+        // (pendant son animation de sortie) ne doit plus les porter.
+        WIND_IDS.forEach(function (id) {
+            document.querySelectorAll('#' + id).forEach(function (n) { if (!el.contains(n)) n.removeAttribute('id'); });
+        });
+        el.classList.add('cp-wind');
+        el.classList.remove('play');
+        if (!el.dataset.windBound) {
+            el.dataset.windBound = '1';
+            // Un glisser sur les vecteurs sélectionne une plage : il ne doit pas faire changer de slide
+            el.addEventListener('pointerdown', function (e) { if (e.target.closest('.wind-bottom-row')) e.stopPropagation(); });
+        }
+        loadWindPlots(el, '/query/' + S.data.stationId, 'vector:Wind', P.wind);   // fonction globale de Wind.js
+        await windDrawn(el);
+        return {
+            play: function () {
+                // Retard de chaque pétale (dans sa rose) et de chaque flèche (de gauche à droite), puis animation CSS
+                el.querySelectorAll('.arcs').forEach(function (p, i) { p.style.setProperty('--i', i % 16); });
+                /** @type {NodeListOf<Element>} flèches des vecteurs */
+                const arrows = el.querySelectorAll('.arrow');
+                arrows.forEach(function (a, i) { a.style.setProperty('--i', Math.round(i * 1400 / arrows.length)); });
+                el.classList.remove('play');
+                void el.offsetWidth;                          // relance l'animation
+                el.classList.add('play');
+            },
+            show: function () { el.classList.remove('play'); }
+        };
+    }
+
+    /**
+     * Attend que Wind.js ait fini de dessiner (roses et vecteurs, ou leurs messages d'erreur).
+     * loadWindPlots() lance ses chargements sans les attendre : on observe le contenu de la slide.
+     * @param {HTMLElement} el corps de la slide @returns {Promise<void>} (au plus 30 s)
+     */
+    function windDrawn(el) {
+        return new Promise(function (resolve) {
+            /** @type {function():boolean} vrai quand les deux zones ont leur contenu final */
+            const done = function () {
+                return ['#windRoses-container', '#vector-container'].every(function (sel) {
+                    /** @type {Element|null} zone */
+                    const z = el.querySelector(sel);
+                    return !z || !!z.querySelector('svg, .error-message');
+                });
+            };
+            if (done()) { resolve(); return; }
+            /** @type {MutationObserver} surveille les ajouts dans la slide */
+            const mo = new MutationObserver(function () { if (done()) { mo.disconnect(); clearTimeout(t); resolve(); } });
+            /** @type {number} garde-fou */
+            const t = setTimeout(function () { mo.disconnect(); resolve(); }, 30000);
+            mo.observe(el, { childList: true, subtree: true });
+        });
     }
 
     // =================================================================
@@ -702,7 +781,15 @@
             if (!r || (r.value && typeof r.value === 'object')) return '';
             return '<span><i>◆</i>' + esc(r.label) + ' <b>' + esc(txt(r.value)) + '</b> ' + esc(r.unit === 'cardinal' ? '' : r.unit) + '</span>';
         }).join('');
-        $('cp-ticker-track').innerHTML = html + html;
+        /** @type {HTMLElement} bande qui défile */
+        const track = $('cp-ticker-track');
+        track.innerHTML = html + html;
+        // Vitesse constante quelle que soit la longueur du texte : la bande parcourt la moitié
+        // de sa largeur (le contenu est doublé) à TICKER_SPEED pixels par seconde.
+        /** @type {number} durée d'un tour (s) */
+        const dur = Math.max(30, Math.round(track.scrollWidth / 2 / TICKER_SPEED));
+        // Ne change la durée que si elle varie nettement : sinon la bande sauterait à chaque rafraîchissement
+        if (Math.abs(dur - (parseFloat(track.style.animationDuration) || 0)) > dur * 0.1) track.style.animationDuration = dur + 's';
     }
 
     /** Cadran et lecture du vent (panneau droit). @returns {void} */
@@ -886,7 +973,6 @@
 
     /** Crée la fenêtre de la spirale et son bouton d'ouverture. @returns {void} */
     function initHolo() {
-        S.data.installMockArchive();                      // mode démo uniquement : archives simulées sur 30 ans
         /** @type {boolean} la 3D tournait avant l'ouverture (rotation reprise à la fermeture) */
         let rotating = false;
         S.holo = new HoloSpiral($('cp-holo'), {

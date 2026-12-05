@@ -1269,6 +1269,173 @@ button {
 }
 
 /* ------------------------------------------------------------------
+   Slide « Vent » : roses des vents et vecteurs de Wind.js (comme wind.html),
+   habillés aux couleurs du cockpit. Wind.js fixe certains styles en ligne
+   (boutons) : d'où les !important.
+   ------------------------------------------------------------------ */
+.cp-wind {
+    /* Variables lues par Wind.js (définies par var.css sur les autres pages) */
+    --futuristic-cyan: var(--cp-cyan);
+    --futuristic-magenta: var(--cp-magenta);
+    --futuristic-gray: rgba(8, 34, 48, 0.92);
+    --futuristic-border: 1px solid rgba(0, 229, 255, 0.35);
+}
+
+.cp-wind .wind-details-grid {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+}
+
+.cp-wind .wind-top-row {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    height: 60%;
+}
+
+.cp-wind .wind-bottom-row {
+    position: relative;
+    width: 100%;
+    height: 40%;
+}
+
+.cp-wind .rose-container {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: var(--cp-dim);
+    font-size: 11px;
+}
+
+.cp-wind .wind-period-display {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: var(--cp-dim);
+    text-align: center;
+    white-space: nowrap;
+}
+
+.cp-wind .axes circle {
+    fill: none;
+    stroke: var(--cp-line-strong);
+    stroke-width: 0.5px;
+    stroke-dasharray: 2 3;
+}
+
+.cp-wind .tickmarks text {
+    font: 9px var(--cp-mono);
+    text-anchor: middle;
+    fill: var(--cp-dim);
+}
+
+.cp-wind .calmwind text {
+    font: 11px var(--cp-mono);
+    text-anchor: middle;
+    fill: #fff;
+}
+
+.cp-wind .labels text {
+    font: 9px var(--cp-mono);
+    letter-spacing: 1px;
+    text-anchor: middle;
+    fill: var(--cp-cyan);
+    opacity: 0.85;
+}
+
+.cp-wind .arcs {
+    stroke: rgba(255, 255, 255, 0.55);
+    stroke-width: 0.5px;
+    fill-opacity: 0.65;
+    cursor: pointer;
+    filter: drop-shadow(0 0 3px rgba(0, 229, 255, 0.35));
+}
+
+.cp-wind .info-text text,
+.cp-wind .hover-date,
+.cp-wind .hover-value,
+.cp-wind .brush-duration-label {
+    font-family: var(--cp-mono);
+}
+
+.cp-wind .x-axis text {
+    font: 9px var(--cp-mono);
+    fill: var(--cp-dim);
+}
+
+.cp-wind .x-axis path,
+.cp-wind .x-axis line {
+    stroke: var(--cp-line-strong);
+}
+
+.cp-wind .brush .selection {
+    fill: rgba(0, 229, 255, 0.15);
+    stroke: var(--cp-cyan);
+}
+
+.cp-wind .error-message {
+    padding: 8px;
+    color: var(--cp-amber);
+    font-size: 11px;
+    letter-spacing: 1px;
+    text-align: center;
+}
+
+.cp-wind .plot-btn,
+.cp-wind .spiral-btn {
+    background: rgba(0, 229, 255, 0.07) !important;
+    border: 1px solid var(--cp-line) !important;
+    border-radius: 0 !important;
+    color: var(--cp-text) !important;
+}
+
+.cp-wind .plot-btn:hover,
+.cp-wind .spiral-btn:hover {
+    background: rgba(0, 229, 255, 0.22) !important;
+}
+
+/* Apparition quand la slide devient visible : les pétales jaillissent du centre de
+   chaque rose (l'origine de leur repère), puis les flèches s'allument de gauche à droite.
+   --i est fixé par cockpit.js (rang du pétale, retard de la flèche en ms). */
+.cp-wind.play .arcs {
+    animation: cp-wind-petal 0.9s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+    animation-delay: calc(var(--i, 0) * 45ms);
+}
+
+@keyframes cp-wind-petal {
+    from {
+        transform: scale(0);
+        opacity: 0;
+    }
+}
+
+.cp-wind.play .arrow {
+    animation: cp-wind-arrow 0.45s ease-out both;
+    animation-delay: calc(300ms + var(--i, 0) * 1ms);
+}
+
+@keyframes cp-wind-arrow {
+    from {
+        opacity: 0;
+    }
+}
+
+/* ------------------------------------------------------------------
    Bouton d'ouverture de la spirale 3D (en-tête du pont de slides)
    ------------------------------------------------------------------ */
 .cp-btn-holo {

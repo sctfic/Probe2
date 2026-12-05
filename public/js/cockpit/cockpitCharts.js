@@ -10,8 +10,8 @@
 //  Inspirés des graphiques déjà présents dans Probe :
 //    - miniPlot.js : courbe + écart à la veille (zones ambre = plus haut que la
 //      veille, vertes = plus bas), prévisions en magenta, axe Y à droite ;
-//    - Wind.js     : rose des vents (fréquence par secteur, couleur = vitesse)
-//      et vecteurs de vent dans le temps ;
+//    (les roses des vents et les vecteurs de vent ne sont pas ici : le cockpit
+//     réutilise directement ceux de Wind.js, comme wind.html) ;
 //    - neonRose.js : cadran néon direction vent / rafale ;
 //    - dashboard.html : jauges en arc (CPU / mémoire).
 //
@@ -492,193 +492,7 @@
     }
 
     // =================================================================
-    //  3. ROSE DES VENTS RADAR (inspirée de Wind.js / neonRose.js)
-    // =================================================================
-
-    /**
-     * Rose des vents : longueur du pétale = fréquence du secteur, couleur = vitesse moyenne,
-     * point extérieur = rafale maximale. Un balayage radar tourne en permanence.
-     * @param {HTMLElement} el conteneur @param {WindRoseData} rose données
-     * @returns {Chart}
-     */
-    function rose(el, rose) {
-        if (!rose || !rose.sectors || !rose.sectors.some(function (s) { return s.p > 0; })) return empty(el, 'AUCUNE DONNÉE DE VENT');
-        /** @type {Object} cadre SVG */
-        const F = frame(el);
-        /** @type {number} rayon extérieur et rayon du cercle des calmes */
-        const R = Math.min(F.w * 0.62, F.h) / 2 - 24, r0 = Math.max(16, R * 0.14);
-        /** @type {number} centre (décalé à gauche pour laisser la légende à droite) */
-        const cx = Math.min(F.w / 2, R + 40), cy = F.h / 2 + 6;
-        /** @type {number} fréquence maximale */
-        const pMax = d3.max(rose.sectors, function (s) { return s.p; }) || 1;
-        /** @type {number} vitesse maximale (couleurs) */
-        const vMax = d3.max(rose.sectors, function (s) { return s.max; }) || 1;
-        /** @type {Object} échelles rayon / couleur */
-        const rs = d3.scaleLinear().domain([0, pMax]).range([r0, R]);
-        const cs = d3.scaleSequential(d3.interpolateRgbBasis([COL.blue, COL.cyan, COL.green, COL.amber, COL.magenta])).domain([0, vMax]);
-        /** @type {Object} groupe centré */
-        const g = F.svg.append('g').attr('transform', 'translate(' + cx + ',' + cy + ')');
-
-        // Grille : cercles de fréquence, rayons, points cardinaux
-        d3.range(1, 5).forEach(function (k) {
-            g.append('circle').attr('r', r0 + (R - r0) * k / 4).attr('fill', 'none').attr('stroke', COL.grid).attr('stroke-dasharray', k === 4 ? null : '3 4');
-            g.append('text').attr('x', 3).attr('y', -(r0 + (R - r0) * k / 4) - 2).attr('fill', COL.dim).attr('font-size', 9)
-                .text((pMax * k / 4 * 100).toFixed(0) + ' %');
-        });
-        g.selectAll('line.ray').data(d3.range(0, 360, 22.5)).join('line').attr('class', 'ray')
-            .attr('x2', function (a) { return Math.sin(a * Math.PI / 180) * R; }).attr('y2', function (a) { return -Math.cos(a * Math.PI / 180) * R; })
-            .attr('stroke', COL.grid);
-        [['N', 0], ['E', 90], ['S', 180], ['O', 270]].forEach(function (c) {
-            g.append('text').attr('x', Math.sin(c[1] * Math.PI / 180) * (R + 14)).attr('y', -Math.cos(c[1] * Math.PI / 180) * (R + 14) + 4)
-                .attr('text-anchor', 'middle').attr('fill', c[0] === 'N' ? COL.magenta : COL.cyan).attr('font-size', 13).attr('font-weight', 700)
-                .attr('filter', F.glow).text(c[0]);
-        });
-
-        // Balayage radar (rotation SVG native infinie, autour du centre de la rose)
-        /** @type {string} dégradé du faisceau */
-        const sw = nid('sweep');
-        /** @type {Object} dégradé radial */
-        const sg = F.defs.append('radialGradient').attr('id', sw);
-        sg.append('stop').attr('offset', '0%').attr('stop-color', COL.cyan).attr('stop-opacity', 0);
-        sg.append('stop').attr('offset', '100%').attr('stop-color', COL.cyan).attr('stop-opacity', 0.22);
-        /** @type {Object} faisceau du radar */
-        const beam = g.append('g').attr('class', 'cp-radar');
-        beam.append('path').attr('d', d3.arc().innerRadius(0).outerRadius(R).startAngle(-0.6).endAngle(0)()).attr('fill', 'url(#' + sw + ')');
-        beam.append('line').attr('y2', -R).attr('stroke', COL.cyan).attr('stroke-opacity', 0.5);
-        beam.append('animateTransform').attr('attributeName', 'transform').attr('type', 'rotate')
-            .attr('from', '0').attr('to', '360').attr('dur', '6s').attr('repeatCount', 'indefinite');
-
-        // Pétales
-        /** @type {number} demi-largeur angulaire d'un pétale (radians) */
-        const half = Math.PI / rose.sectors.length * 0.82;
-        /** @type {function} générateur d'arc pour un rayon extérieur donné */
-        const arcR = function (d, outer) {
-            return d3.arc().innerRadius(r0).outerRadius(outer).startAngle(d.dir * Math.PI / 180 - half).endAngle(d.dir * Math.PI / 180 + half).cornerRadius(2)();
-        };
-        /** @type {Object} pétales */
-        const pet = g.append('g').selectAll('path').data(rose.sectors).join('path')
-            .attr('d', function (d) { return arcR(d, rs(d.p)); })
-            .attr('fill', function (d) { return cs(d.spd); }).attr('fill-opacity', 0.62)
-            .attr('stroke', function (d) { return cs(d.spd); }).attr('stroke-width', 1).attr('filter', F.glow);
-        pet.append('title').text(function (d) { return d.dir + '° · ' + (d.p * 100).toFixed(1) + ' % · moy. ' + nf(d.spd) + ' ' + rose.unit + ' · max ' + nf(d.max) + ' ' + rose.unit; });
-        // Rafales max : points au bout de chaque pétale
-        /** @type {Object} points de rafale */
-        const gusts = g.append('g').selectAll('circle').data(rose.sectors.filter(function (d) { return d.p > 0; })).join('circle')
-            .attr('cx', function (d) { return Math.sin(d.dir * Math.PI / 180) * (rs(d.p) + 6); })
-            .attr('cy', function (d) { return -Math.cos(d.dir * Math.PI / 180) * (rs(d.p) + 6); })
-            .attr('r', 2.4).attr('fill', function (d) { return cs(d.max); });
-        // Calmes au centre
-        g.append('circle').attr('r', r0 - 2).attr('fill', 'rgba(0, 229, 255, 0.06)').attr('stroke', COL.dim);
-        g.append('text').attr('text-anchor', 'middle').attr('y', -1).attr('fill', COL.white).attr('font-size', 11).text((rose.calm * 100).toFixed(0) + ' %');
-        g.append('text').attr('text-anchor', 'middle').attr('y', 10).attr('fill', COL.dim).attr('font-size', 8).text('CALME');
-
-        // Légende des vitesses
-        /** @type {Object} légende à droite */
-        const lg = F.svg.append('g').attr('transform', 'translate(' + Math.min(F.w - 120, cx + R + 46) + ',' + (cy - 70) + ')');
-        lg.append('text').attr('fill', COL.text).attr('font-size', 11).text('Vitesse (' + rose.unit + ')');
-        d3.range(5).forEach(function (k) {
-            /** @type {number} vitesse de la case */
-            const v = vMax * k / 4;
-            lg.append('rect').attr('y', 10 + k * 24).attr('width', 16).attr('height', 16).attr('rx', 3).attr('fill', cs(v)).attr('fill-opacity', 0.75);
-            lg.append('text').attr('x', 24).attr('y', 23 + k * 24).attr('fill', COL.text).attr('font-size', 11).text(nf(v));
-        });
-        lg.append('text').attr('y', 140).attr('fill', COL.dim).attr('font-size', 10).text('● rafale max');
-
-        return {
-            play: function () {
-                pet.interrupt().attr('d', function (d) { return arcR(d, r0 + 0.1); })
-                    .transition().delay(function (_, i) { return i * 55; }).duration(900).ease(d3.easeElasticOut.amplitude(1).period(0.55))
-                    .attrTween('d', function (d) {
-                        /** @type {function(number):number} interpolation du rayon */
-                        const it = d3.interpolateNumber(r0 + 0.1, rs(d.p));
-                        return function (t) { return arcR(d, Math.max(r0 + 0.1, it(t))); };
-                    });
-                fadeIn(gusts, 900, 50);
-            },
-            show: function () { pet.interrupt().attr('d', function (d) { return arcR(d, rs(d.p)); }); gusts.interrupt().style('opacity', 1); }
-        };
-    }
-
-    // =================================================================
-    //  4. VECTEURS DE VENT DANS LE TEMPS (inspirés de Wind.js)
-    // =================================================================
-
-    /**
-     * Vitesse du vent dans le temps (aire) et flèches orientées dans le sens où va le vent.
-     * @param {HTMLElement} el conteneur
-     * @param {{wind:{unit:string,points:VectorPoint[]}, gust:{unit:string,points:VectorPoint[]}, domain:Date[]}} m
-     * @returns {Chart}
-     */
-    function vectors(el, m) {
-        /** @type {VectorPoint[]} points vent moyen / rafales dans la période */
-        const W = m.wind.points.filter(function (p) { return p.date >= m.domain[0] && p.date <= m.domain[1]; });
-        const G = m.gust.points.filter(function (p) { return p.date >= m.domain[0] && p.date <= m.domain[1]; });
-        if (W.length < 2 && G.length < 2) return empty(el, 'AUCUN VECTEUR DE VENT');
-        /** @type {Object} cadre SVG */
-        const F = frame(el);
-        /** @type {Object} marges */
-        const M = { t: 26, r: 54, b: 24, l: 10 };
-        /** @type {number} zone utile */
-        const iw = F.w - M.l - M.r, ih = F.h - M.t - M.b;
-        /** @type {Object} échelles */
-        const x = d3.scaleTime().domain(m.domain).range([0, iw]);
-        const y = d3.scaleLinear().domain([0, d3.max(W.concat(G), function (p) { return p.spd; }) || 1]).nice(4).range([ih, 0]);
-        /** @type {Object} couleur selon la vitesse */
-        const cs = d3.scaleSequential(d3.interpolateRgbBasis([COL.blue, COL.cyan, COL.amber, COL.magenta])).domain(y.domain());
-        /** @type {Object} groupe de tracé */
-        const g = F.svg.append('g').attr('transform', 'translate(' + M.l + ',' + M.t + ')');
-        /** @type {Object} axes */
-        const gy = g.append('g').attr('class', 'cp-axis').attr('transform', 'translate(' + iw + ',0)')
-            .call(d3.axisRight(y).ticks(4).tickSize(-iw).tickPadding(8).tickFormat(nf));
-        const gx = g.append('g').attr('class', 'cp-axis').attr('transform', 'translate(0,' + ih + ')')
-            .call(d3.axisBottom(x).ticks(Math.max(3, Math.round(iw / 110))).tickSize(4).tickFormat(timeTick));
-        /** @type {Object} rideau */
-        const R = reveal(F.defs, g, iw, ih);
-        /** @type {Object} contenu révélé */
-        const body = g.append('g').attr('clip-path', R.clip);
-        if (G.length > 1) {
-            body.append('path').attr('fill', vGradient(F.defs, COL.magenta, 0.25))
-                .attr('d', d3.area().curve(d3.curveMonotoneX).x(function (p) { return x(p.date); }).y0(ih).y1(function (p) { return y(p.spd); })(G));
-        }
-        if (W.length > 1) {
-            body.append('path').attr('fill', vGradient(F.defs, COL.cyan, 0.35))
-                .attr('d', d3.area().curve(d3.curveMonotoneX).x(function (p) { return x(p.date); }).y0(ih).y1(function (p) { return y(p.spd); })(W));
-            body.append('path').attr('fill', 'none').attr('stroke', COL.cyan).attr('stroke-width', 1.8).attr('filter', F.glow)
-                .attr('d', d3.line().curve(d3.curveMonotoneX).x(function (p) { return x(p.date); }).y(function (p) { return y(p.spd); })(W));
-        }
-        // Flèches (au plus ~1 toutes les 18 px) : rotation dir + 180° = sens où va le vent
-        /** @type {VectorPoint[]} points porteurs de flèche */
-        const src = G.length > 1 ? G : W;
-        /** @type {number} pas d'échantillonnage */
-        const step = Math.max(1, Math.ceil(src.length / Math.max(8, iw / 18)));
-        /** @type {Object} flèches */
-        const arrows = g.append('g').selectAll('g').data(src.filter(function (_, i) { return i % step === 0; })).join('g')
-            .attr('transform', function (p) { return 'translate(' + x(p.date) + ',' + y(p.spd) + ') rotate(' + (p.dir + 180) + ')'; });
-        arrows.append('path').attr('d', function (p) {
-            /** @type {number} longueur de la flèche selon la vitesse */
-            const L = 7 + 9 * p.spd / (y.domain()[1] || 1);
-            return 'M0,' + L + 'L0,' + (-L) + 'M-3.5,' + (-L + 5) + 'L0,' + (-L) + 'L3.5,' + (-L + 5);
-        }).attr('fill', 'none').attr('stroke', function (p) { return cs(p.spd); }).attr('stroke-width', 1.6).attr('stroke-linecap', 'round');
-        arrows.append('title').text(function (p) { return fFull(p.date) + ' · ' + p.dir + '° · ' + nf(p.spd) + ' ' + m.wind.unit; });
-        /** @type {Object} légende */
-        const lg = F.svg.append('g').attr('class', 'cp-legend').attr('transform', 'translate(' + (M.l + 4) + ',14)');
-        lg.append('text').attr('fill', COL.cyan).text('━ vent moyen');
-        lg.append('text').attr('x', 110).attr('fill', COL.magenta).text('▮ rafales');
-        lg.append('text').attr('x', 190).attr('fill', COL.text).text('↑ sens du vent (' + m.wind.unit + ')');
-        return {
-            play: function () {
-                R.play(1400);
-                fadeIn(gy.selectAll('.tick'), 0, 60);
-                fadeIn(gx.selectAll('.tick'), 100, 60);
-                arrows.interrupt().style('opacity', 0)
-                    .transition().delay(function (_, i, n) { return 200 + i * 1200 / n.length; }).duration(350).style('opacity', 1);
-            },
-            show: function () { R.show(); F.svg.selectAll('.tick').style('opacity', 1); arrows.interrupt().style('opacity', 1); }
-        };
-    }
-
-    // =================================================================
-    //  5. JAUGES EN ARC (valeurs instantanées)
+    //  3. JAUGES EN ARC (valeurs instantanées)
     // =================================================================
 
     /**
@@ -776,7 +590,7 @@
     }
 
     // =================================================================
-    //  6. COMPARAISON NORMALISÉE DE PLUSIEURS CAPTEURS
+    //  4. COMPARAISON NORMALISÉE DE PLUSIEURS CAPTEURS
     // =================================================================
 
     /**
@@ -849,7 +663,7 @@
     }
 
     // =================================================================
-    //  7. PETITS INSTRUMENTS (tuiles et panneaux)
+    //  5. PETITS INSTRUMENTS (tuiles et panneaux)
     // =================================================================
 
     /**
@@ -941,7 +755,7 @@
 
     global.CockpitCharts = {
         COL: COL, PALETTE: PALETTE, nf: nf, fFull: fFull,
-        line: line, heatmap: heatmap, rose: rose, vectors: vectors, gauges: gauges, compare: compare,
+        line: line, heatmap: heatmap, gauges: gauges, compare: compare,
         sparkline: sparkline, compass: compass
     };
 })(window);

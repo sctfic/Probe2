@@ -13,8 +13,8 @@
 //    /api/status                           état du serveur (CPU, mémoire, ping station)
 //    /query/:id/Raw/:sensor                série temporelle d'un capteur
 //    /query/:id/Raws/:s1,s2,...            plusieurs séries alignées sur les mêmes dates
-//    /query/:id/WindRose                   rose des vents (fréquence et vitesse par secteur)
-//    /query/:id/Vectors/:Wind|Gust         vecteurs de vent (direction + vitesse dans le temps)
+//  (les roses des vents, les vecteurs de vent et la spirale 3D sont dessinés par
+//   Wind.js et spiralPlot.js, qui appellent eux-mêmes leurs routes /query/…)
 //
 //  Toutes les valeurs reçues sont en unités métriques de base (K, m/s, hPa…) ;
 //  l'API fournit avec chaque capteur le code d'une fonction de conversion
@@ -34,12 +34,6 @@
     const HOUR_MS = 3600000;
     /** @type {number} une journée en millisecondes */
     const DAY_MS = 24 * HOUR_MS;
-
-    /** @type {Object<string,number>} secteurs de la rose des vents renvoyés par l'API → direction en degrés (0 = nord) */
-    const SECTOR_DEG = {
-        N: 0, NNE: 22.5, NE: 45, ENE: 67.5, E: 90, ESE: 112.5, SE: 135, SSE: 157.5,
-        S: 180, SSW: 202.5, SW: 225, WSW: 247.5, W: 270, WNW: 292.5, NW: 315, NNW: 337.5
-    };
 
     /** @type {Map<string, function(*):*>} cache des fonctions de conversion déjà compilées (clé = code source) */
     const fnCache = new Map();
@@ -87,28 +81,6 @@
      * @property {string} unit         unité utilisateur (ex. "°C")
      * @property {string} measurement  famille de mesure (temperature, rain, speed…)
      * @property {SeriesPoint[]} points points triés par date
-     */
-
-    /**
-     * @typedef {Object} RoseSector
-     * Secteur de la rose des vents.
-     * @property {number} dir  direction centrale (degrés, 0 = nord)
-     * @property {number} p    fréquence (0..1) du vent venant de ce secteur
-     * @property {number} spd  vitesse moyenne (unité utilisateur)
-     * @property {number} max  rafale maximale (unité utilisateur)
-     */
-
-    /**
-     * @typedef {Object} WindRoseData
-     * @property {RoseSector[]} sectors secteurs (16 en général)
-     * @property {number} calm  fréquence des calmes (0..1)
-     * @property {string} unit  unité des vitesses
-     */
-
-    /**
-     * @typedef {Object} VectorPoint
-     * @property {Date} date @property {number} dir direction d'où vient le vent (degrés)
-     * @property {number} spd vitesse (unité utilisateur)
      */
 
     /**
@@ -263,89 +235,6 @@
         }
 
         /**
-         * Rose des vents sur une période.
-         * @param {Date} start @param {Date} end
-         * @returns {Promise<WindRoseData>}
-         */
-        async windRose(start, end) {
-            if (this.mock) return this._mockRose(start, end);
-            /**
-             * @type {Object} réponse brute, découpée en tranches de temps (stepCount) :
-             * { metadata, data:{ "date ISO":{ "N"|"NNE"|…|"Calm":{ wind:{v,c}, gust:{v,c} } } } }
-             * v = vitesse (m/s : moyenne pour wind, pointe pour gust), c = nombre d'échantillons
-             */
-            const res = await queryManager.query('/query/' + this.stationId + '/WindRose?stepCount=10&startDate=' + iso(start) +
-                '&endDate=' + iso(end), { cacheDuration: 60 * 1000 });
-            /** @type {Object} conversions par capteur */
-            const tu = (res.metadata && res.metadata.toUserUnit) || {};
-            /** @type {function(number):number} conversion des vitesses (m/s → unité utilisateur) */
-            const conv = toFn(tu['speed:Wind'] && tu['speed:Wind'].fnFromMetric);
-            /** @type {Object<string,{n:number, sw:number, cw:number, max:number}>} cumul par secteur sur toutes les tranches */
-            const acc = {};
-            /** @type {number} échantillons calmes */
-            let calm = 0;
-            Object.keys(res.data || {}).forEach(function (date) {
-                /** @type {Object} secteurs d'une tranche */
-                const slice = res.data[date] || {};
-                Object.keys(slice).forEach(function (name) {
-                    /** @type {{wind:{v:number,c:number}, gust:{v:number,c:number}}} secteur brut */
-                    const s = slice[name] || {};
-                    /** @type {number} échantillons du secteur (vent moyen + rafales, comme windRose.js) */
-                    const n = ((s.wind && s.wind.c) || 0) + ((s.gust && s.gust.c) || 0);
-                    if (name === 'Calm' || name === 'null' || !(name in SECTOR_DEG)) { calm += n; return; }
-                    /** @type {{n:number, sw:number, cw:number, max:number}} cumul du secteur */
-                    const a = acc[name] || (acc[name] = { n: 0, sw: 0, cw: 0, max: 0 });
-                    a.n += n;
-                    a.sw += ((s.wind && s.wind.v) || 0) * ((s.wind && s.wind.c) || 0);
-                    a.cw += (s.wind && s.wind.c) || 0;
-                    a.max = Math.max(a.max, (s.gust && s.gust.v) || 0, (s.wind && s.wind.v) || 0);
-                });
-            });
-            /** @type {number} nombre total d'échantillons (calme compris) */
-            const total = Object.keys(acc).reduce(function (t, k) { return t + acc[k].n; }, calm) || 1;
-            return {
-                sectors: Object.keys(SECTOR_DEG).map(function (name) {
-                    /** @type {{n:number, sw:number, cw:number, max:number}} cumul (vide si secteur jamais observé) */
-                    const a = acc[name] || { n: 0, sw: 0, cw: 0, max: 0 };
-                    return { dir: SECTOR_DEG[name], p: a.n / total, spd: Number(conv(a.cw ? a.sw / a.cw : 0)), max: Number(conv(a.max)) };
-                }),
-                calm: calm / total,
-                unit: (tu['speed:Wind'] && tu['speed:Wind'].userUnit) || 'm/s'
-            };
-        }
-
-        /**
-         * Vecteurs de vent (direction et vitesse au fil du temps).
-         * @param {'Wind'|'Gust'} ref vent moyen ou rafales
-         * @param {Date} start @param {Date} end @param {number} [steps=160]
-         * @returns {Promise<{unit:string, points:VectorPoint[]}>}
-         */
-        async vectors(ref, start, end, steps) {
-            steps = steps || 160;
-            /** @type {Object} réponse brute { metadata, data:[{d,Ux,Vy,dir,spd}] } (le fichier de démo range la liste sous data.Wind / data.Gust) */
-            const res = this.mock ? await this._mockVectors(start, end)
-                : await queryManager.query('/query/' + this.stationId + '/Vectors/' + ref + '?stepCount=' + steps + '&startDate=' + iso(start) +
-                    '&endDate=' + iso(end), { cacheDuration: 60 * 1000 });
-            /** @type {Object} conversions par capteur */
-            const tu = (res.metadata && res.metadata.toUserUnit) || {};
-            /** @type {Object|undefined} conversion de la vitesse */
-            const sp = tu['speed:' + ref];
-            /** @type {function(number):number} conversion des vitesses */
-            const conv = toFn(sp && sp.fnFromMetric);
-            /** @type {Object[]} points bruts */
-            const list = Array.isArray(res.data) ? res.data
-                : (res.data && (res.data[ref] || res.data[Object.keys(res.data)[0]])) || [];
-            return {
-                unit: (sp && sp.userUnit) || (this.sensors && this.sensors['speed:' + ref] && this.sensors['speed:' + ref].userUnit) || 'm/s',
-                points: list.map(function (r) {
-                    /** @type {number} vitesse brute (m/s), recalculée depuis le vecteur si absente */
-                    const s = r.spd !== undefined ? r.spd : Math.hypot(r.Ux || 0, r.Vy || 0);
-                    return { date: new Date(r.d), dir: Number(r.dir) || 0, spd: Number(conv(s)) };
-                }).filter(function (p) { return isFinite(p.spd); }).sort(function (a, b) { return a.date - b.date; })
-            };
-        }
-
-        /**
          * Référence base de données d'un capteur (champ sensorDb, ex. "THSW_calc" pour un capteur calculé).
          * @param {string} key clé capteur @returns {string}
          */
@@ -471,14 +360,17 @@
         }
 
         /**
-         * Mode démo : fait répondre les routes /Range/ et /Raw/ de queryManager avec des archives
-         * simulées sur 30 ans. Seule la spirale temporelle (spiralPlot.js, qui appelle queryManager
-         * directement) en a besoin : le reste du cockpit passe par cette classe.
+         * Mode démo : fait répondre à la place de l'API les routes que les graphiques repris
+         * des autres pages (spiralPlot.js, Wind.js) appellent directement via queryManager :
+         *   /query/:id/Range/:capteur et /Raw/:capteur  → archives simulées sur 30 ans (spirale 3D) ;
+         *   /query/:id/WindRose                          → rose des vents simulée (tranches de temps) ;
+         *   /query/:id/Vectors/Wind|Gust                 → vecteurs de vent simulés (avec 2 jours de prévision).
+         * Les réponses ont exactement le format de l'API réelle. Toute autre route passe à l'original.
          * @returns {void}
          */
-        installMockArchive() {
-            if (!this.mock || this._archiveShim || typeof queryManager === 'undefined') return;
-            this._archiveShim = true;
+        installMockQueries() {
+            if (!this.mock || this._queryShim || typeof queryManager === 'undefined') return;
+            this._queryShim = true;
             /** @type {CockpitData} référence pour les fermetures */
             const self = this;
             /** @type {function(string, Object=):Promise<Object>} méthode d'origine */
@@ -486,9 +378,14 @@
             /** @type {Date} début des archives simulées (1er janvier, 30 ans en arrière) */
             const first = new Date(new Date().getFullYear() - 30, 0, 1);
             queryManager.query = async function (url, options) {
-                /** @type {RegExpMatchArray|null} route Range ou Raw d'un capteur */
-                const m = /\/query\/[^/]+\/(Range|Raw)\/([^?]+)(?:\?(.*))?$/.exec(url);
+                /** @type {RegExpMatchArray|null} route reconnue : [_, type, capteur, paramètres] */
+                const m = /\/query\/[^/]+\/(Range|Raw|WindRose|Vectors)\/?([^?]*)(?:\?(.*))?$/.exec(url);
                 if (!m) return original(url, options);
+                /** @type {URLSearchParams} paramètres de la requête */
+                const q = new URLSearchParams(m[3] || '');
+                // Petite attente : laisse voir les animations de chargement, comme avec la vraie base
+                await new Promise(function (r) { setTimeout(r, m[1] === 'Raw' ? 700 : 300); });
+                if (m[1] === 'WindRose' || m[1] === 'Vectors') return self._mockWindQuery(m[1], m[2] || 'Wind', q);
                 /** @type {string} clé capteur (sensorDb) */
                 const key = decodeURIComponent(m[2]);
                 /** @type {Object} fiche courante (unités, conversion) */
@@ -499,12 +396,8 @@
                     userUnit: s.userUnit || '', toUserUnit: s.toUserUnit || null
                 };
                 if (m[1] === 'Range') return { success: true, metadata: meta, data: [] };
-                /** @type {URLSearchParams} paramètres de la requête */
-                const q = new URLSearchParams(m[3] || '');
                 /** @type {Date} bornes demandées */
                 const a = q.get('startDate') ? new Date(q.get('startDate')) : first, b = q.get('endDate') ? new Date(q.get('endDate')) : new Date();
-                // Petite attente : laisse voir l'animation de chargement, comme avec la vraie base
-                await new Promise(function (r) { setTimeout(r, 700); });
                 /** @type {Object} série simulée */
                 const res = await self._mockSeries(Object.keys(self.sensors || {}).find(function (k) { return self.sensors[k] === s; }) || key,
                     a, b, Number(q.get('stepCount')) || 1000);
@@ -513,50 +406,99 @@
         }
 
         /**
-         * Mode démo : vecteurs de vent de mock/query/WindVectors.json, répartis sur la période demandée.
-         * @param {Date} start @param {Date} end @returns {Promise<Object>}
+         * Mode démo : vent simulé à un instant (brise de jour, variations lentes de direction).
+         * @param {number} t horodatage (ms)
+         * @returns {{dir:number, spd:number, gust:number}} direction d'où vient le vent (degrés),
+         *          vitesse moyenne et rafale (m/s)
          */
-        async _mockVectors(start, end) {
-            /** @type {Object} vecteurs mock */
-            const res = await this._file('mock/query/WindVectors.json');
-            Object.keys(res.data).forEach(function (k) {
-                /** @type {Object[]} liste d'un capteur */
-                const list = res.data[k];
-                list.forEach(function (r, i) {
-                    r.d = iso(start.getTime() + (end.getTime() - start.getTime()) * (i + 0.5) / list.length);
-                    // Les vitesses mock sont très faibles : on les amplifie pour une démonstration lisible
-                    r.spd = (r.spd !== undefined ? r.spd : Math.hypot(r.Ux, r.Vy)) * 6 + 0.8;
-                });
-            });
-            /** @type {Object|undefined} fiches vitesse */
-            const sw = this.sensors && this.sensors['speed:Wind'], sg = this.sensors && this.sensors['speed:Gust'];
-            res.metadata.toUserUnit = {
-                'speed:Wind': { userUnit: sw ? sw.userUnit : 'm/s', fnFromMetric: sw ? sw.toUserUnit : null },
-                'speed:Gust': { userUnit: sg ? sg.userUnit : 'm/s', fnFromMetric: sg ? sg.toUserUnit : null }
+        _mockWind(t) {
+            /** @type {number} temps en heures */
+            const h = t / HOUR_MS;
+            /** @type {number} brise de jour : 0 la nuit, 1 vers 14 h */
+            const day = Math.max(0, Math.sin((((h + 1) % 24) - 8) / 12 * Math.PI));
+            /** @type {number} vitesse moyenne (m/s) */
+            const spd = Math.max(0, 1 + 3.2 * day + 2.2 * Math.sin(h / 29) + 1.1 * Math.sin(h * 1.7));
+            return {
+                dir: (250 + 70 * Math.sin(h / 53) + 35 * Math.sin(h / 7.3) + 360) % 360,
+                spd: spd,
+                gust: spd * 1.6 + 0.8 * Math.abs(Math.sin(h * 3.1))
             };
-            return res;
         }
 
         /**
-         * Mode démo : rose des vents calculée à partir des vecteurs mock (16 secteurs).
-         * @param {Date} start @param {Date} end @returns {Promise<WindRoseData>}
+         * Mode démo : réponse des routes WindRose et Vectors, au format de l'API réelle.
+         * @param {'WindRose'|'Vectors'} type route demandée
+         * @param {string} ref capteur des vecteurs ('Wind' ou 'Gust')
+         * @param {URLSearchParams} q paramètres (startDate, endDate, stepCount)
+         * @returns {Object} réponse { success, metadata, data }
          */
-        async _mockRose(start, end) {
-            /** @type {{unit:string, points:VectorPoint[]}} vecteurs simulés (vent moyen + rafales) */
-            const w = await this.vectors('Wind', start, end), g = await this.vectors('Gust', start, end);
-            /** @type {VectorPoint[]} tous les échantillons */
-            const all = w.points.concat(g.points);
-            /** @type {{n:number, s:number, m:number}[]} cumul par secteur */
-            const bins = Array.from({ length: 16 }, function () { return { n: 0, s: 0, m: 0 }; });
-            all.forEach(function (p) {
-                /** @type {Object} secteur du point */
-                const b = bins[Math.round(p.dir / 22.5) % 16];
-                b.n++; b.s += p.spd; b.m = Math.max(b.m, p.spd);
-            });
-            return {
-                sectors: bins.map(function (b, i) { return { dir: i * 22.5, p: b.n / (all.length || 1), spd: b.n ? b.s / b.n : 0, max: b.m }; }),
-                calm: 0.04, unit: w.unit
+        _mockWindQuery(type, ref, q) {
+            /** @type {CockpitData} référence */
+            const self = this;
+            /** @type {Date} bornes : sans endDate, les vecteurs vont jusqu'aux prévisions (+2 jours) */
+            const a = q.get('startDate') ? new Date(q.get('startDate')) : new Date(Date.now() - 7 * DAY_MS);
+            const b = q.get('endDate') ? new Date(q.get('endDate')) : new Date(Date.now() + (type === 'Vectors' ? 2 * DAY_MS : 0));
+            /** @type {function(string):{unit:string, userUnit:string, fnFromMetric:string|null}} conversion d'un capteur de vitesse */
+            const conv = function (k) {
+                /** @type {Object} fiche courante */
+                const s = (self.sensors && self.sensors[k]) || {};
+                return { unit: 'm/s', userUnit: s.userUnit || 'm/s', fnFromMetric: s.toUserUnit || null };
             };
+            /** @type {Object} métadonnées communes */
+            const meta = { first: a.toISOString(), last: b.toISOString(), toUserUnit: {} };
+            if (type === 'Vectors') {
+                /** @type {number} nombre de points */
+                const n = Math.max(2, Math.min(Number(q.get('stepCount')) || 1000, 2000));
+                /** @type {function(number):number} conversion m/s → unité utilisateur */
+                const toUser = toFn(conv('speed:' + ref).fnFromMetric);
+                meta.measurement = { speed: ['speed:' + ref], direction: ['direction:' + ref] };
+                meta.toUserUnit['speed:' + ref] = conv('speed:' + ref);
+                meta.toUserUnit['direction:' + ref] = { unit: '°', userUnit: '°', fnFromMetric: '(deg) => deg' };
+                /** @type {Object[]} vecteurs {d, Ux, Vy, spd, dir} : Ux/Vy en m/s, spd en unité utilisateur */
+                const data = [];
+                for (let i = 0; i < n; i++) {
+                    /** @type {number} instant du point */
+                    const t = a.getTime() + (b.getTime() - a.getTime()) * i / (n - 1);
+                    /** @type {{dir:number, spd:number, gust:number}} vent simulé */
+                    const w = this._mockWind(t);
+                    /** @type {number} vitesse retenue (m/s) */
+                    const v = ref === 'Gust' ? w.gust : w.spd;
+                    /** @type {number} direction en radians */
+                    const r = w.dir * Math.PI / 180;
+                    data.push({ d: iso(t), Ux: Math.round(v * Math.sin(r) * 1000) / 1000, Vy: Math.round(v * Math.cos(r) * 1000) / 1000, spd: Number(toUser(v)), dir: Math.round(w.dir) });
+                }
+                return { success: true, metadata: meta, data: data };
+            }
+            // Rose des vents : tranches de temps → secteurs → { wind:{v,c}, gust:{v,c} } (v en m/s)
+            /** @type {string[]} secteurs de 22,5° en partant du nord */
+            const NAMES = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+            /** @type {number} nombre de tranches (10 par défaut, comme l'API) */
+            const slices = Math.max(1, Number(q.get('stepCount')) || 10);
+            /** @type {number} durée d'une tranche (ms) */
+            const span = (b.getTime() - a.getTime()) / slices;
+            meta.measurement = { speed: ['speed:Wind', 'speed:Gust'], direction: ['direction:Gust', 'direction:Wind'] };
+            meta.toUserUnit['speed:Wind'] = conv('speed:Wind');
+            meta.toUserUnit['speed:Gust'] = conv('speed:Gust');
+            /** @type {Object} tranches */
+            const data = {};
+            for (let k = 0; k < slices; k++) {
+                /** @type {Object<string,{wind:{v:number,c:number}, gust:{v:number,c:number}}>} secteurs de la tranche */
+                const sec = {};
+                for (let t = a.getTime() + k * span; t < a.getTime() + (k + 1) * span; t += HOUR_MS / 2) {
+                    /** @type {{dir:number, spd:number, gust:number}} vent simulé */
+                    const w = this._mockWind(t);
+                    /** @type {string} secteur (Calm sous 0,5 m/s) */
+                    const name = w.spd < 0.5 ? 'Calm' : NAMES[Math.round(w.dir / 22.5) % 16];
+                    /** @type {Object} cumul du secteur */
+                    const c = sec[name] || (sec[name] = { wind: { v: 0, c: 0 }, gust: { v: 0, c: 0 } });
+                    c.wind.v = (c.wind.v * c.wind.c + w.spd) / (c.wind.c + 1);   // moyenne glissante
+                    c.wind.c++;
+                    c.gust.v = Math.max(c.gust.v, w.gust);
+                    c.gust.c++;
+                }
+                data[iso(a.getTime() + (k + 0.5) * span)] = sec;
+            }
+            return { success: true, metadata: meta, data: data };
         }
     }
 
