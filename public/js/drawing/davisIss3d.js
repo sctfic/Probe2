@@ -1374,7 +1374,8 @@
      * @property {string} value   valeur principale, déjà formatée
      * @property {string} [unit]  unité affichée après la valeur
      * @property {string} [sub]   ligne secondaire (autres valeurs)
-     * @property {number} [frac]  remplissage de la jauge 0..1 (absent : pas de jauge)
+     * @property {number} [frac]  position de la valeur sur la jauge 0..1 (absent : pas de jauge)
+     * @property {number} [zero]  position du zéro 0..1 (défaut 0 ; 0,5 = grandeur signée, remplie depuis le milieu)
      * @property {string} [color] couleur d'accent (flèche, cadre, jauge)
      */
 
@@ -2251,14 +2252,19 @@
                 out.push('<text x="' + (x + 9) + '" y="' + (y + 31) + '" font-size="16" fill="#ffffff">' + esc(c.value) +
                     (c.unit ? '<tspan font-size="10" fill="' + self.opts.textColor + '" dx="3">' + esc(c.unit) + '</tspan>' : '') + '</text>');
                 if (typeof c.frac === 'number' && isFinite(c.frac)) {
-                    // Jauge en 14 segments
-                    /** @type {number} segments allumés */
+                    // Jauge en 14 segments, allumés du zéro jusqu'à la valeur (vers la droite si positive, vers la gauche si négative)
+                    /** @type {number} position de la valeur et du zéro, en segments (0..14) */
                     const on = Math.round(Math.max(0, Math.min(1, c.frac)) * 14);
+                    const z = Math.round(Math.max(0, Math.min(1, typeof c.zero === 'number' && isFinite(c.zero) ? c.zero : 0)) * 14);
                     /** @type {number} largeur d'un segment */
                     const sw = (BW - 18) / 14;
                     for (let k = 0; k < 14; k++) {
                         out.push('<rect x="' + (x + 9 + k * sw).toFixed(1) + '" y="' + (y + 36) + '" width="' + (sw - 1.5).toFixed(1) + '" height="3" fill="' +
-                            (k < on ? col : 'rgba(255,255,255,0.13)') + '"/>');
+                            (k >= Math.min(z, on) && k < Math.max(z, on) ? col : 'rgba(255,255,255,0.13)') + '"/>');
+                    }
+                    // Repère du zéro quand il est au milieu (grandeur signée)
+                    if (z > 0 && z < 14) {
+                        out.push('<rect x="' + (x + 9 + z * sw - 1.6).toFixed(1) + '" y="' + (y + 34) + '" width="1.2" height="7" fill="#ffffff"/>');
                     }
                 }
                 if (c.sub) out.push('<text x="' + (x + 9) + '" y="' + (y + 48) + '" font-size="9" fill="' + self.opts.textColor + '" fill-opacity="0.8">' + esc(c.sub) + '</text>');

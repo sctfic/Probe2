@@ -509,8 +509,53 @@
     const UNIT_RANGES = {
         '°c': [-10, 40], '°f': [14, 104], '%': [0, 100], 'hpa': [980, 1040], 'mbar': [980, 1040], 'inhg': [28.9, 30.7],
         'km/h': [0, 60], 'm/s': [0, 17], 'mph': [0, 40], 'kn': [0, 32], 'mm': [0, 30], 'mm/h': [0, 30], 'in': [0, 1.2],
-        'w/m²': [0, 1100], 'v': [3, 5.5], 'cb': [0, 200], 'index': [0, 11]
+        'w/m²': [0, 1100], 'v': [0, 5.5], 'cb': [0, 200], 'uvi': [0, 11]
     };
+
+    /** @type {RegExp} unités des grandeurs qui peuvent être négatives (températures) : jauge à zéro centré */
+    const SIGNED_UNIT = /^°[cf]$/i;
+
+    /**
+     * Le capteur peut-il être négatif ? (température, ou valeur / plage de période déjà négative)
+     * @param {string} key clé capteur @returns {boolean}
+     */
+    function isSigned(key) {
+        /** @type {Object|null} lecture */
+        const r = S.data.reading(key);
+        /** @type {number[]|undefined} plage de la période */
+        const rg = S.ranges[key + '|' + S.period];
+        return !!r && (SIGNED_UNIT.test(String(r.unit || '')) || (typeof r.value === 'number' && r.value < 0) || (!!rg && rg[0] < 0));
+    }
+
+    /**
+     * Échelle d'une jauge à partir des valeurs à contenir :
+     *   - grandeur positive (pluie, humidité, pression…) : de 0 au maximum arrondi ;
+     *   - grandeur signée (température…) : symétrique autour de 0 (le zéro tombe au milieu de l'arc, en haut).
+     * @param {number[]} vals valeurs à contenir @param {boolean} signed grandeur signée
+     * @returns {number[]} [bas, haut]
+     */
+    function scaleFrom(vals, signed) {
+        /** @type {number} plus grande valeur absolue, avec 5 % de marge */
+        const m = (d3.max(vals, function (v) { return Math.abs(v); }) || 1) * 1.05;
+        /** @type {number} borne haute arrondie */
+        const top = d3.scaleLinear().domain([0, m]).nice(4).domain()[1];
+        return signed ? [-top, top] : [0, top];
+    }
+
+    /**
+     * Minimum / maximum d'une liste de points, dans l'unité de l'INSTANTANÉ du capteur : valeurs brutes pour les
+     * indices (index UV, voir CockpitData.rawInstant), sinon converties ; les séries journalières apportent leurs min / max du jour.
+     * @param {SeriesPoint[]} pts points @param {string} key clé capteur
+     * @returns {number[]} [minimum, maximum] (indéfinis si aucun point)
+     */
+    function extentOf(pts, key) {
+        /** @type {boolean} lecture brute */
+        const raw = S.data.rawInstant(key);
+        return [
+            d3.min(pts, function (p) { return raw ? (p.rawLo !== undefined ? p.rawLo : p.raw) : (p.lo !== undefined ? p.lo : p.value); }),
+            d3.max(pts, function (p) { return raw ? (p.rawHi !== undefined ? p.rawHi : p.raw) : (p.hi !== undefined ? p.hi : p.value); })
+        ];
+    }
 
     /**
      * Première clé candidate présente avec une valeur numérique.
@@ -521,8 +566,8 @@
     }
 
     /**
-     * Échelle d'un ou plusieurs capteurs : minimum / maximum de la période (S.ranges) et valeurs actuelles,
-     * élargis de 5 % et arrondis ; à défaut, échelle par défaut de l'unité.
+     * Échelle d'un ou plusieurs capteurs (voir scaleFrom) : contient le minimum / maximum de la période (S.ranges)
+     * et les valeurs actuelles ; à défaut de période, l'échelle par défaut de l'unité.
      * @param {string[]} keys capteurs partageant l'échelle @param {number[]} [fixed] échelle imposée
      * @returns {number[]} [bas, haut]
      */
@@ -546,13 +591,7 @@
         const def = r0 && UNIT_RANGES[String(r0.unit || '').toLowerCase()];
         if (!hasRange && def) vals.push(def[0], def[1]);
         if (!vals.length) return [0, 1];
-        /** @type {number} bornes brutes */
-        let lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
-        if (lo >= 0 && hi > 0 && lo < hi * 0.25) lo = 0;                 // grandeurs positives : départ à 0
-        if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
-        /** @type {number} marge de 5 % */
-        const pad = (hi - lo) * 0.05;
-        return d3.scaleLinear().domain([lo > 0 && lo - pad < 0 ? 0 : lo - pad, hi + pad]).nice(4).domain();
+        return scaleFrom(vals, keys.some(isSigned));
     }
 
     /**
@@ -625,10 +664,7 @@
                 /** @type {Object[]} points de la période */
                 const pts = s.points.filter(function (p) { return p.date >= t0 && p.date <= t1; });
                 if (!pts.length) return;
-                S.ranges[k + '|' + S.period] = [
-                    d3.min(pts, function (p) { return p.lo !== undefined ? p.lo : p.value; }),
-                    d3.max(pts, function (p) { return p.hi !== undefined ? p.hi : p.value; })
-                ];
+                S.ranges[k + '|' + S.period] = extentOf(pts, k);
             }).catch(function () { /* capteur sans série : échelle par défaut */ });
         }));
     }
@@ -650,13 +686,28 @@
         await loadRanges([].concat.apply([], cards.map(function (c) { return c.arcs.map(function (a) { return a.key; }); })));
         if (gen !== S.dashGen || S.comp !== null) return;
         cards = dashCards();
-        S.dash = CockpitDash.build(el, cards, function (key) {
-            /** @type {Component} composant du capteur cliqué */
-            const c = compOfKey(key);
-            selectComponent(c.id, false, S.data.hasHistory(key) ? key : null);
-        });
+        S.dash = CockpitDash.build(el, cards, compareCard);
         S.dash.play();
         feedCallouts();
+    }
+
+    /**
+     * Clic sur une carte du tableau : ouvre directement le graphique de comparaison de ses capteurs
+     * (sélection libre des deux capteurs, slide « Comparaison » en premier). Une carte qui n'a qu'un
+     * capteur à historique ouvre sa courbe ; sans historique, l'analyse de son composant.
+     * @param {DashCard} card carte cliquée @returns {void}
+     */
+    function compareCard(card) {
+        /** @type {string[]} capteurs de la carte */
+        const keys = card.arcs.map(function (a) { return a.key; });
+        /** @type {string[]} capteurs à historique */
+        const hist = keys.filter(function (k) { return S.data.hasHistory(k); });
+        if (hist.length < 2) {
+            selectComponent(compOfKey(hist[0] || keys[0]).id, false, hist[0] || null);
+            return;
+        }
+        S.keys = keys; S.custom = true; S.comp = 'custom'; S.focus = null;
+        afterSelect('COMPARAISON · ' + card.title, 'compare');
     }
 
     /** Revient au pont de slides (une sélection est active). @returns {void} */
@@ -692,7 +743,8 @@
             }).filter(Boolean);
             return {
                 id: c.comp, part: c.part, title: c.title, value: txt(r.value), unit: r.unit === 'cardinal' ? '' : r.unit,
-                sub: sub.join(' · '), frac: (r.value - sc[0]) / ((sc[1] - sc[0]) || 1), color: c.color
+                sub: sub.join(' · '), frac: (r.value - sc[0]) / ((sc[1] - sc[0]) || 1),
+                zero: (0 - sc[0]) / ((sc[1] - sc[0]) || 1), color: c.color
             };
         }).filter(Boolean));
     }
@@ -802,16 +854,18 @@
                         const r = S.data.reading(k);
                         /** @type {Series|null} série du capteur */
                         const s = list[num.indexOf(k)] || null;
-                        /** @type {number[]} min / max sur la période */
                         /** @type {Object[]} points de la période (séries journalières : min / max du jour dans lo / hi) */
-                        const sp = s ? s.points.filter(function (p) { return p.date >= t0; }) : [];
-                        const ext = s ? [d3.min(sp, function (p) { return p.lo !== undefined ? p.lo : p.value; }), d3.max(sp, function (p) { return p.hi !== undefined ? p.hi : p.value; })] : [undefined, undefined];
+                        const sp = s ? s.points.filter(function (p) { return p.date >= t0 && p.date <= Date.now(); }) : [];
+                        /** @type {number[]} min / max sur la période, dans l'unité de l'instantané (index UV brut…) */
+                        const ext = sp.length ? extentOf(sp, k) : [undefined, undefined];
                         /** @type {*} valeur affichée (les vecteurs ne sont pas des nombres) */
                         let v = r ? r.value : null;
                         if (v && typeof v === 'object') v = '—';
-                        /** @type {number} bornes de l'arc, élargies pour contenir la valeur */
-                        const lo = isFinite(ext[0]) ? Math.min(ext[0], typeof v === 'number' ? v : ext[0]) : 0;
-                        const hi = isFinite(ext[1]) ? Math.max(ext[1], typeof v === 'number' ? v : ext[1]) : (typeof v === 'number' ? Math.max(1, v * 1.5) : 1);
+                        /** @type {number[]} valeurs que l'arc doit contenir */
+                        const vals = [ext[0], ext[1], v].filter(function (x) { return typeof x === 'number' && isFinite(x); });
+                        /** @type {number[]} bornes de l'arc : de 0 au maximum, ou symétriques autour de 0 (grandeur signée) */
+                        const sc = vals.length ? scaleFrom(vals, isSigned(k) || vals.some(function (x) { return x < 0; })) : [0, 1];
+                        const lo = sc[0], hi = sc[1];
                         return {
                             label: r ? r.label : k, value: v, unit: r ? r.unit : '', min: lo, max: hi,
                             color: CockpitCharts.PALETTE[i % CockpitCharts.PALETTE.length],

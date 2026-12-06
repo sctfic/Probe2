@@ -71,6 +71,11 @@
      * Point d'une série temporelle déjà convertie en unité utilisateur.
      * @property {Date} date   instant de la mesure
      * @property {number} value valeur affichable
+     * @property {number} [raw]   valeur brute (unité de l'API), pour les capteurs affichés bruts en instantané
+     * @property {number} [lo]    séries journalières : minimum du jour (converti)
+     * @property {number} [hi]    séries journalières : maximum du jour (converti)
+     * @property {number} [rawLo] séries journalières : minimum brut du jour
+     * @property {number} [rawHi] séries journalières : maximum brut du jour
      */
 
     /**
@@ -154,7 +159,18 @@
         }
 
         /**
-         * Valeur courante d'un capteur, convertie en unité utilisateur.
+         * Le capteur s'affiche-t-il en valeur BRUTE dans l'instantané ? C'est le cas des indices (unité « index » :
+         * l'index UV). Sa conversion utilisateur (ex. « minutes avant coup de soleil ») ne sert qu'aux tracés.
+         * @param {string} key clé capteur @returns {boolean}
+         */
+        rawInstant(key) {
+            /** @type {Object|undefined} fiche du capteur */
+            const s = this.sensors && this.sensors[key];
+            return !!s && String(s.Unit || '').toLowerCase() === 'index';
+        }
+
+        /**
+         * Valeur courante d'un capteur, en unité utilisateur — sauf les indices (voir rawInstant) : valeur brute, unité « UVI ».
          * @param {string} key clé capteur
          * @returns {{value:*, unit:string, label:string, date:Date|null}|null} null si capteur inconnu
          */
@@ -164,10 +180,15 @@
             if (!s) return null;
             /** @type {*} valeur brute (nombre, texte ou objet vecteur) */
             const raw = s.Value;
+            /** @type {Date|null} date de la mesure */
+            const date = s.d ? new Date(s.d) : null;
+            if (this.rawInstant(key)) {
+                return { value: typeof raw === 'number' ? Math.round(raw * 10) / 10 : raw, unit: 'UVI', label: s.label || key, date: date };
+            }
             /** @type {*} valeur convertie */
             let value = raw;
             try { value = raw === null || raw === undefined ? null : toFn(s.toUserUnit)(raw); } catch (e) { value = raw; }
-            return { value: value, unit: s.userUnit || '', label: s.label || key, date: s.d ? new Date(s.d) : null };
+            return { value: value, unit: s.userUnit || '', label: s.label || key, date: date };
         }
 
         /**
@@ -192,7 +213,7 @@
                 label: this._label(key),
                 unit: md.userUnit || (this.sensors && this.sensors[key] && this.sensors[key].userUnit) || '',
                 measurement: typeof md.measurement === 'string' ? md.measurement : key.split(':')[0],
-                points: (res.data || []).map(function (r) { return { date: new Date(r.d), value: Number(conv(r.v)) }; })
+                points: (res.data || []).map(function (r) { return { date: new Date(r.d), value: Number(conv(r.v)), raw: Number(r.v) }; })
                     .filter(function (p) { return isFinite(p.value); })
                     .sort(function (a, b) { return a.date - b.date; })
             };
@@ -230,7 +251,10 @@
                     /** @type {number} extrêmes convertis : une conversion peut être décroissante (ex. UV en « minutes avant
                      *  coup de soleil » : index 0 → 300 min), on les réordonne donc après conversion */
                     const a = Number(conv(r.Low)), b = Number(conv(r.High));
-                    return { date: new Date(new Date(r.d).getTime() + half), value: Number(conv(r.Mean)), lo: Math.min(a, b), hi: Math.max(a, b) };
+                    return {
+                        date: new Date(new Date(r.d).getTime() + half), value: Number(conv(r.Mean)), lo: Math.min(a, b), hi: Math.max(a, b),
+                        rawLo: Number(r.Low), rawHi: Number(r.High)
+                    };
                 }).filter(function (p) { return isFinite(p.value) && isFinite(p.lo) && isFinite(p.hi); })
                     .sort(function (a, b) { return a.date - b.date; })
             };
@@ -244,17 +268,22 @@
         async _mockDaily(key, start, end, days) {
             /** @type {Series} série horaire simulée, convertie */
             const h = await this.series(key, start, end, days * 24);
-            /** @type {Map<number,number[]>} valeurs par jour (minuit local → valeurs) */
+            /** @type {Map<number,SeriesPoint[]>} points par jour (minuit local → points) */
             const byDay = new Map();
             h.points.forEach(function (p) {
                 /** @type {number} minuit local du jour */
                 const d = new Date(p.date); d.setHours(0, 0, 0, 0);
-                (byDay.get(d.getTime()) || byDay.set(d.getTime(), []).get(d.getTime())).push(p.value);
+                (byDay.get(d.getTime()) || byDay.set(d.getTime(), []).get(d.getTime())).push(p);
             });
             h.points = Array.from(byDay.entries()).map(function (e) {
-                /** @type {number[]} valeurs du jour */
-                const v = e[1];
-                return { date: new Date(e[0] + DAY_MS / 2), value: v.reduce(function (a, b) { return a + b; }, 0) / v.length, lo: Math.min.apply(null, v), hi: Math.max.apply(null, v) };
+                /** @type {number[]} valeurs converties du jour */
+                const v = e[1].map(function (p) { return p.value; });
+                /** @type {number[]} valeurs brutes du jour */
+                const w = e[1].map(function (p) { return p.raw; });
+                return {
+                    date: new Date(e[0] + DAY_MS / 2), value: v.reduce(function (a, b) { return a + b; }, 0) / v.length,
+                    lo: Math.min.apply(null, v), hi: Math.max.apply(null, v), rawLo: Math.min.apply(null, w), rawHi: Math.max.apply(null, w)
+                };
             }).sort(function (a, b) { return a.date - b.date; });
             return h;
         }

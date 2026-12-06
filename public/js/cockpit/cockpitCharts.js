@@ -584,10 +584,16 @@
             const lo = isFinite(it.min) ? it.min : 0, hi = isFinite(it.max) && it.max > lo ? it.max : lo + 1;
             /** @type {number} remplissage 0..1 */
             const k = num ? Math.max(0, Math.min(1, (it.value - lo) / (hi - lo))) : 0;
+            /** @type {number} position du zéro 0..1 : au début (grandeur positive) ou au milieu, en haut (échelle symétrique) */
+            const kz = Math.max(0, Math.min(1, (0 - lo) / (hi - lo)));
+            /** @type {number} angle du zéro : l'arc de valeur part de là, vers la droite (positif) ou la gauche (négatif) */
+            const az = a0 + (a1 - a0) * kz;
             /** @type {string} couleur */
             const c = it.color || PALETTE[i % PALETTE.length];
-            /** @type {function} générateur d'arc */
-            const arc = d3.arc().innerRadius(r * 0.8).outerRadius(r).cornerRadius(2).startAngle(a0);
+            /** @type {function} générateur d'arc brut */
+            const raw = d3.arc().innerRadius(r * 0.8).outerRadius(r).cornerRadius(2);
+            /** @type {function({endAngle:number}):string} arc du zéro jusqu'à un angle (dans un sens ou dans l'autre) */
+            const arc = function (d) { return raw({ startAngle: Math.min(az, d.endAngle), endAngle: Math.max(az, d.endAngle) }); };
             // Graduations
             g.selectAll('line').data(d3.range(0, 1.0001, 0.05)).join('line')
                 .attr('x1', function (t) { return Math.sin(a0 + (a1 - a0) * t) * r * 1.06; })
@@ -595,7 +601,14 @@
                 .attr('x2', function (t) { return Math.sin(a0 + (a1 - a0) * t) * r * (t * 20 % 5 === 0 ? 1.16 : 1.11); })
                 .attr('y2', function (t) { return -Math.cos(a0 + (a1 - a0) * t) * r * (t * 20 % 5 === 0 ? 1.16 : 1.11); })
                 .attr('stroke', COL.dim).attr('stroke-width', 1);
-            g.append('path').attr('d', arc({ endAngle: a1 })).attr('fill', 'rgba(0, 229, 255, 0.08)');
+            g.append('path').attr('d', raw({ startAngle: a0, endAngle: a1 })).attr('fill', 'rgba(0, 229, 255, 0.08)');
+            // Repère du zéro quand il est au milieu de l'arc (grandeur signée)
+            if (kz > 0 && kz < 1) {
+                g.append('line').attr('x1', Math.sin(az) * r * 0.74).attr('y1', -Math.cos(az) * r * 0.74)
+                    .attr('x2', Math.sin(az) * r * 1.2).attr('y2', -Math.cos(az) * r * 1.2).attr('stroke', COL.white).attr('stroke-width', 1.4);
+                g.append('text').attr('x', Math.sin(az) * r * 1.3).attr('y', -Math.cos(az) * r * 1.3 - 2).attr('text-anchor', 'middle')
+                    .attr('fill', COL.dim).attr('font-size', 9).text('0');
+            }
             /** @type {Object} arc de valeur */
             const va = g.append('path').datum({ endAngle: a0 + (a1 - a0) * k }).attr('d', arc).attr('fill', c).attr('filter', F.glow);
             /** @type {Object} valeur au centre */
@@ -610,7 +623,7 @@
                 g.append('text').attr('x', Math.sin(a0) * r * 0.9).attr('y', -Math.cos(a0) * r * 0.9 + 14).attr('text-anchor', 'middle').attr('fill', COL.dim).attr('font-size', 9).text(nf(lo));
                 g.append('text').attr('x', Math.sin(a1) * r * 0.9).attr('y', -Math.cos(a1) * r * 0.9 + 14).attr('text-anchor', 'middle').attr('fill', COL.dim).attr('font-size', 9).text(nf(hi));
             }
-            parts.push({ arc: va, gen: arc, txt: tx, item: it, k: k, num: num, a: a0 + (a1 - a0) * k });
+            parts.push({ arc: va, gen: arc, txt: tx, item: it, k: k, num: num, a: a0 + (a1 - a0) * k, az: az, z: lo + (hi - lo) * kz });
         });
         return {
             play: function () {
@@ -618,14 +631,14 @@
                     p.arc.interrupt().transition().delay(i * 120).duration(1300).ease(d3.easeCubicOut)
                         .attrTween('d', function () {
                             /** @type {function(number):number} angle interpolé */
-                            const ia = d3.interpolateNumber(a0, p.a);
+                            const ia = d3.interpolateNumber(p.az, p.a);
                             return function (t) { return p.gen({ endAngle: ia(t) }); };
                         });
                     if (p.num) {
                         p.txt.interrupt().transition().delay(i * 120).duration(1300).ease(d3.easeCubicOut)
                             .tween('text', function () {
-                                /** @type {function(number):number} valeur interpolée (compteur) */
-                                const iv = d3.interpolateNumber(isFinite(p.item.min) ? p.item.min : 0, p.item.value);
+                                /** @type {function(number):number} valeur interpolée (compteur), depuis le zéro */
+                                const iv = d3.interpolateNumber(p.z, p.item.value);
                                 /** @type {Element} nœud texte */
                                 const node = this;
                                 return function (t) { node.textContent = nf(iv(t)); };

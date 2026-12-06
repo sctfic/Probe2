@@ -13,9 +13,13 @@
 //  double jauge :
 //    - arc extérieur = 1er capteur, arc intérieur = 2e capteur ;
 //    - bande pâle  = plage minimum – maximum sur la période choisie ;
-//    - arc vif     = valeur actuelle, avec un point au bout ;
+//    - arc vif     = valeur actuelle, tracé DEPUIS LE ZÉRO, avec un point au bout :
+//        · grandeur positive (pluie, humidité, pression…) : zéro au début de l'arc ;
+//        · grandeur signée (température…) : zéro au milieu, en haut (repère blanc),
+//          l'arc part vers la droite si la valeur est positive, vers la gauche sinon ;
 //    - au centre   = icône d'identification de la grandeur ;
-//    - dessous     = les deux lectures (libellé, valeur, unité), cliquables.
+//    - à droite    = les deux lectures (libellé, valeur, unité).
+//  Un clic sur la carte ouvre le graphique de comparaison de ses capteurs.
 //  Les deux arcs partagent la même échelle quand leurs unités sont égales
 //  (ex. températures intérieure et extérieure), sinon chacun a la sienne.
 // =====================================================================
@@ -83,10 +87,17 @@
     }
 
     /**
+     * Angle du zéro d'un arc (point de départ de l'arc de valeur) : début de l'arc si l'échelle commence à 0,
+     * milieu en haut si elle est symétrique.
+     * @param {DashArc} a capteur @returns {number} angle (radians)
+     */
+    function zeroOf(a) { return angleOf(a, 0); }
+
+    /**
      * Construit le tableau dans un conteneur.
      * @param {HTMLElement} el conteneur (vidé)
      * @param {DashCard[]} cards cartes
-     * @param {function(string, string):void} onPick appelée au clic : (clé capteur, id de carte)
+     * @param {function(DashCard):void} onPick appelée au clic sur une carte (avec ses valeurs à jour)
      * @returns {{update:function(DashCard[]):void, play:function():void}} mise à jour des valeurs, animation d'apparition
      */
     function build(el, cards, onPick) {
@@ -98,6 +109,8 @@
             const node = document.createElement('div');
             node.className = 'cp-gcard';
             node.style.setProperty('--i', ci);
+            node.title = card.arcs.length > 1 ? 'Clic : comparer ' + card.arcs.map(function (a) { return a.label; }).join(' et ') : 'Clic : analyser';
+            node.addEventListener('click', function () { onPick(built[card.id].card); });
             // Titre en haut ; dessous, la double jauge à gauche et les deux lectures à droite
             node.innerHTML = '<div class="cp-gcard-head"></div><svg class="cp-gcard-svg" viewBox="-60 -58 120 106" preserveAspectRatio="xMidYMid meet"></svg><div class="cp-gcard-rows"></div>';
             node.querySelector('.cp-gcard-head').textContent = card.title;
@@ -111,9 +124,10 @@
                 /** @type {function} générateur d'arc de l'anneau */
                 const gen = d3.arc().innerRadius(ring.r - ring.w / 2).outerRadius(ring.r + ring.w / 2).cornerRadius(ring.w / 2);
                 /** @type {Object} groupe de l'arc */
-                const g = svg.append('g').attr('class', 'cp-garc').style('cursor', 'pointer')
-                    .on('click', function () { onPick(a.key, card.id); });
+                const g = svg.append('g').attr('class', 'cp-garc');
                 g.append('path').attr('class', 'cp-garc-track').attr('d', gen({ startAngle: A0, endAngle: A0 + SPAN }));
+                /** @type {Object} repère du zéro (affiché seulement quand il est au milieu de l'arc) */
+                const zero = g.append('line').attr('class', 'cp-garc-zero');
                 /** @type {Object} plage min – max de la période */
                 const band = g.append('path').attr('class', 'cp-garc-band').attr('fill', a.color);
                 /** @type {Object} arc de la valeur actuelle */
@@ -122,7 +136,7 @@
                 const knob = g.append('circle').attr('r', ring.w / 2 + 1.2).attr('fill', '#fff').attr('stroke', a.color).attr('stroke-width', 1.5);
                 /** @type {Object} infobulle */
                 const tip = g.append('title');
-                return { gen: gen, ring: ring, band: band, val: val, knob: knob, tip: tip, a: a, shown: A0 };
+                return { gen: gen, ring: ring, band: band, val: val, knob: knob, tip: tip, zero: zero, a: a, shown: zeroOf(a) };
             });
             // Icône d'identification au centre
             svg.append('path').attr('class', 'cp-gcard-icon').attr('d', ICONS[card.icon] || ICONS.dot)
@@ -137,7 +151,6 @@
                 row.innerHTML = '<i></i><span></span><em><b></b><small></small></em>';
                 row.querySelector('i').style.background = a.color;
                 row.querySelector('span').textContent = a.label;
-                row.addEventListener('click', function () { onPick(a.key, card.id); });
                 rows.appendChild(row);
             });
             built[card.id] = { card: card, node: node, arcs: arcs };
@@ -162,11 +175,19 @@
                     const s = angleOf(a, a.rlo), e = Math.max(angleOf(a, a.rhi), s + 0.02);
                     o.band.attr('d', o.gen({ startAngle: s, endAngle: e })).style('display', null);
                 } else o.band.style('display', 'none');
+                /** @type {number} angle du zéro */
+                const az = zeroOf(a);
+                // Repère du zéro : trait blanc en travers de l'anneau, seulement s'il n'est pas au début de l'arc
+                if (az > A0 + 0.01 && az < A0 + SPAN - 0.01) {
+                    o.zero.style('display', null)
+                        .attr('x1', Math.sin(az) * (o.ring.r - o.ring.w / 2 - 1.5)).attr('y1', -Math.cos(az) * (o.ring.r - o.ring.w / 2 - 1.5))
+                        .attr('x2', Math.sin(az) * (o.ring.r + o.ring.w / 2 + 1.5)).attr('y2', -Math.cos(az) * (o.ring.r + o.ring.w / 2 + 1.5));
+                } else o.zero.style('display', 'none');
                 /** @type {number} angle visé par la valeur */
                 const target = angleOf(a, a.value);
-                /** @type {function(number):void} dessine l'arc de valeur jusqu'à un angle */
+                /** @type {function(number):void} dessine l'arc de valeur du zéro jusqu'à un angle (vers la droite ou la gauche) */
                 const draw = function (ang) {
-                    o.val.attr('d', o.gen({ startAngle: A0, endAngle: Math.max(A0 + 0.001, ang) }));
+                    o.val.attr('d', o.gen({ startAngle: Math.min(az, ang), endAngle: Math.max(az + 0.001, ang) }));
                     o.knob.attr('cx', Math.sin(ang) * o.ring.r).attr('cy', -Math.cos(ang) * o.ring.r);
                     o.shown = ang;
                 };
@@ -191,7 +212,6 @@
                 vb.textContent = a.text;
                 row.dataset.v = a.value;
                 row.querySelector('small').textContent = a.unit;
-                row.title = a.label + ' — clic : analyser ce capteur';
             });
         }
 
@@ -211,7 +231,7 @@
                 Object.keys(built).forEach(function (id) {
                     /** @type {Object} carte construite */
                     const b = built[id];
-                    b.arcs.forEach(function (o) { o.shown = A0; });
+                    b.arcs.forEach(function (o) { o.shown = zeroOf(o.a); });
                     setTimeout(function () { paint(b, b.card, true); }, 150 + Number(b.node.style.getPropertyValue('--i')) * 70);
                 });
             }

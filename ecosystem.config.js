@@ -2,7 +2,7 @@ module.exports = {
   apps: [
     {
       name: 'Probe',
-      version: '0.6.08',
+      version: '0.6.09',
       script: 'app.js',
       watch: false,
       ignore_watch: [
