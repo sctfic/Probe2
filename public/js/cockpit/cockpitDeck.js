@@ -311,6 +311,8 @@
             new ResizeObserver(function () {
                 /** @type {string} taille actuelle */
                 const size = self.stage.clientWidth + 'x' + self.stage.clientHeight;
+                // Pont masqué (tableau de jauges affiché à sa place) : taille nulle, rien à redessiner
+                if (!self.stage.clientWidth || !self.stage.clientHeight) return;
                 // La 1re mesure (à l'abonnement) n'est pas un redimensionnement : ne pas casser l'animation en cours
                 if (!lastSize || size === lastSize) { lastSize = size; return; }
                 lastSize = size;

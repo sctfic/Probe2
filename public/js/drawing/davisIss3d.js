@@ -1359,6 +1359,23 @@
      * @property {function(Part|null):void} [onSelect] appelée quand la pièce sélectionnée (clic) change
      * @property {boolean} [focusZoom=false] zoome en douceur sur la pièce sélectionnée (dézoome sans sélection)
      * @property {number}  [baseZoom=1]      zoom de départ, rétabli par resetView() et quand la sélection est annulée
+     * @property {function(string):void} [onCallout] appelée avec l'id d'une étiquette de valeur cliquée (voir setCallouts)
+     * @property {{top:number, bottom:number, side:number}} [calloutInsets] marges (px) laissées libres autour des
+     *           colonnes d'étiquettes de valeurs (ex. pour ne pas couvrir un affichage tête haute)
+     */
+
+    /**
+     * @typedef {Object} Callout
+     * Étiquette de valeur : une flèche part d'une pièce et mène à une boîte (titre, valeur, jauge).
+     * Les boîtes sont rangées en deux colonnes, à gauche et à droite de la vue, du côté de leur pièce.
+     * @property {string} id      identifiant renvoyé par onCallout au clic
+     * @property {string} part    id de la pièce d'où part la flèche
+     * @property {string} title   titre court (majuscules conseillées)
+     * @property {string} value   valeur principale, déjà formatée
+     * @property {string} [unit]  unité affichée après la valeur
+     * @property {string} [sub]   ligne secondaire (autres valeurs)
+     * @property {number} [frac]  remplissage de la jauge 0..1 (absent : pas de jauge)
+     * @property {string} [color] couleur d'accent (flèche, cadre, jauge)
      */
 
     /**
@@ -1387,7 +1404,8 @@
             this.opts = Object.assign({
                 mode: 'hidden', explode: 0, autoRotate: true, labels: false,
                 lineColor: '#4DC0E0', highlightColor: '#ffb347', bgColor: '#1a1a1a', textColor: '#dddddd',
-                windSpeed: 0, windDir: 0, rainRate: 0, onHover: null, onRain: null, onSelect: null, focusZoom: false, baseZoom: 1
+                windSpeed: 0, windDir: 0, rainRate: 0, onHover: null, onRain: null, onSelect: null, focusZoom: false, baseZoom: 1,
+                onCallout: null, calloutInsets: { top: 56, bottom: 64, side: 10 }
             }, opts || {});
             /** @type {StationData} valeurs affichées sur la console */
             this.data = Object.assign({ temperature: 21.4, humidity: 65, pressure: 1013, rain: 0 },
@@ -1472,6 +1490,10 @@
 
             /** @type {DrawEntry[]} liste d'affichage */
             this.drawList = [];
+            /** @type {Callout[]} étiquettes de valeurs affichées */
+            this.callouts = [];
+            /** @type {Object<string,number>} colonne retenue par étiquette (-1 gauche, +1 droite) : évite qu'elles sautent d'un côté à l'autre pendant la rotation */
+            this.calloutSide = {};
 
             this._buildDom();
             this._bindEvents();
@@ -1494,6 +1516,13 @@
 
         /** Étiquettes. @param {boolean} on @returns {void} */
         setLabels(on) { this.opts.labels = !!on; this.dirty = true; }
+
+        /**
+         * Étiquettes de valeurs : flèches qui partent des pièces vers des boîtes (titre, valeur, jauge).
+         * Un clic sur une boîte appelle l'option onCallout(id).
+         * @param {Callout[]} list étiquettes (liste vide pour tout effacer) @returns {void}
+         */
+        setCallouts(list) { this.callouts = list || []; this.dirty = true; }
 
         /**
          * Conditions de vent (anime le moulinet, la girouette et l'écran de la console).
@@ -1616,14 +1645,18 @@
             this.gLabels.setAttribute('font-size', '12');
             this.svg.appendChild(this.gGeom);
             this.svg.appendChild(this.gLabels);
+            /** @type {SVGGElement} étiquettes de valeurs (au-dessus de tout) */
+            this.gCallouts = document.createElementNS(SVG_NS, 'g');
+            this.svg.appendChild(this.gCallouts);
         }
 
         /** Adapte le viewBox et la focale à la taille réelle du <svg>. @returns {void} */
         _resize() {
-            /** @type {DOMRect} taille affichée */
-            const r = this.svg.getBoundingClientRect();
-            this.vw = Math.max(50, r.width || 800);
-            this.vh = Math.max(50, r.height || 600);
+            // Taille de MISE EN PAGE (clientWidth / clientHeight) et non getBoundingClientRect : celle-ci inclut
+            // les transformations CSS d'un parent (ex. panneau qui pivote en 3D à l'ouverture) et fausserait le
+            // cadrage pour de bon, car la taille de mise en page ne change pas ensuite (pas de nouveau redimensionnement).
+            this.vw = Math.max(50, this.svg.clientWidth || 800);
+            this.vh = Math.max(50, this.svg.clientHeight || 600);
             this.svg.setAttribute('viewBox', (-this.vw / 2) + ' ' + (-this.vh / 2) + ' ' + this.vw + ' ' + this.vh);
             this.focal = 0.86 * Math.min(this.vw, this.vh) * this.distance / this.size;
             this.dirty = true;
@@ -1639,6 +1672,8 @@
             let sx = 0, sy = 0;
             /** @type {number} pièce sous le pointeur à l'appui (-1 = vide) */
             let downPid = -1;
+            /** @type {string|null} étiquette de valeur sous le pointeur à l'appui */
+            let downCid = null;
 
             /**
              * Indice de pièce porté par l'élément SVG visé.
@@ -1653,6 +1688,9 @@
             function down(e) {
                 // Lu AVANT la capture du pointeur : ensuite e.target devient le <svg> lui-même
                 downPid = pidOf(e.target);
+                /** @type {Element|null} étiquette de valeur visée */
+                const ce = e.target && e.target.closest ? e.target.closest('[data-cid]') : null;
+                downCid = ce ? ce.getAttribute('data-cid') : null;
                 sx = e.clientX; sy = e.clientY;
                 self.dragging = true; lx = e.clientX; ly = e.clientY;
                 self.svg.setPointerCapture(e.pointerId);
@@ -1672,7 +1710,11 @@
             /** @param {PointerEvent} e */
             function up(e) {
                 // Clic = appui puis relâché sans bouger (< 5 px) : sélectionne la pièce, ou désélectionne sur le vide
-                if (self.dragging && e.type === 'pointerup' && Math.hypot(e.clientX - sx, e.clientY - sy) < 5) self._setSelected(downPid);
+                if (self.dragging && e.type === 'pointerup' && Math.hypot(e.clientX - sx, e.clientY - sy) < 5) {
+                    // Clic sur une étiquette de valeur : c'est le programme hôte qui décide (option onCallout)
+                    if (downCid !== null) { if (typeof self.opts.onCallout === 'function') self.opts.onCallout(downCid); }
+                    else self._setSelected(downPid);
+                }
                 self.dragging = false;
                 self.svg.style.cursor = 'grab';
                 if (self.svg.hasPointerCapture(e.pointerId)) self.svg.releasePointerCapture(e.pointerId);
@@ -1961,6 +2003,7 @@
             this._renderGround(R);
             this._paint(list);
             this._renderLabels(R);
+            this._renderCallouts(R);
         }
 
         /**
@@ -2109,6 +2152,119 @@
                 });
             }
             this.gLabels.innerHTML = out.join('');
+        }
+
+        /**
+         * Étiquettes de valeurs (voir setCallouts) : point sur la pièce, flèche coudée, boîte en colonne.
+         * Les boîtes d'un même côté sont empilées sans chevauchement entre les marges calloutInsets ;
+         * une pièce hors champ (zoom de focus) n'a pas d'étiquette.
+         * @param {Mat3} R rotation de vue @returns {void}
+         */
+        _renderCallouts(R) {
+            if (!this.callouts.length) { if (this.gCallouts.firstChild) this.gCallouts.innerHTML = ''; return; }
+            /** @type {DavisISS3D} référence */
+            const self = this;
+            /** @type {number} taille d'une boîte (px) et écart vertical entre deux boîtes */
+            const BW = 138, BH = 52, GAP = 6;
+            /** @type {{top:number, bottom:number, side:number}} marges libres */
+            const ins = this.opts.calloutInsets;
+            /** @type {number} bornes de la vue (le viewBox est centré sur 0) */
+            const L = -this.vw / 2, T = -this.vh / 2, B = this.vh / 2;
+            /** @type {number} zone verticale disponible pour les boîtes */
+            const top = T + ins.top, bottom = B - ins.bottom;
+            /** @type {{c:Callout, a:number[], side:number, y:number}[]} étiquettes visibles */
+            const items = [];
+            this.callouts.forEach(function (c) {
+                /** @type {number} indice de la pièce */
+                const pi = self.parts.findIndex(function (p) { return p.id === c.part; });
+                if (pi < 0) return;
+                /** @type {Part} pièce */
+                const part = self.parts[pi];
+                /** @type {Vec3} point d'accroche (ancre de la pièce, sinon centre de sa boîte englobante) */
+                const anchor = part.anchor || self.partCenters[pi];
+                /** @type {number[]} position écran du point d'accroche */
+                const a = self._project(self._toCamera(anchor, self._spinOf(part), part.pivot, v3scale(part.explode, self.explode), R));
+                if (Math.abs(a[0]) > self.vw / 2 - 4 || a[1] < T + 4 || a[1] > B - 4) return;   // pièce hors champ
+                // Côté : celui de la pièce, avec une marge d'hystérésis (pas de bascule autour de l'axe)
+                /** @type {number} côté retenu */
+                let side = self.calloutSide[c.id] || (a[0] >= 0 ? 1 : -1);
+                if (a[0] * side < -24) side = -side;
+                self.calloutSide[c.id] = side;
+                items.push({ c: c, a: a, side: side, y: 0 });
+            });
+            // Équilibrage : une colonne pleine cède à l'autre la pièce la plus proche du centre de la vue
+            /** @type {number} boîtes par colonne */
+            const cap = Math.max(1, Math.floor((bottom - top + GAP) / (BH + GAP)));
+            [-1, 1].forEach(function (side) {
+                /** @type {Object[]} colonne triée de la pièce la plus centrale à la plus excentrée */
+                const col = items.filter(function (it) { return it.side === side; }).sort(function (p, q) { return Math.abs(p.a[0]) - Math.abs(q.a[0]); });
+                /** @type {number} places libres de l'autre côté */
+                let room = cap - items.filter(function (it) { return it.side === -side; }).length;
+                for (let i = 0; col.length - i > cap && room > 0; i++, room--) {
+                    col[i].side = -side;
+                    self.calloutSide[col[i].c.id] = -side;
+                }
+            });
+            [-1, 1].forEach(function (side) {
+                /** @type {Object[]} colonne, de haut en bas selon la hauteur des pièces */
+                const col = items.filter(function (it) { return it.side === side; }).sort(function (p, q) { return p.a[1] - q.a[1]; });
+                col.forEach(function (it, i) {
+                    it.y = Math.max(top, Math.min(bottom - BH, it.a[1] - BH / 2));
+                    if (i) it.y = Math.max(it.y, col[i - 1].y + BH + GAP);
+                });
+                // Si la colonne déborde en bas, on la remonte (sans dépasser le haut)
+                for (let i = col.length - 1; i >= 0; i--) {
+                    /** @type {number} limite basse de cette boîte */
+                    const lim = i === col.length - 1 ? bottom - BH : col[i + 1].y - BH - GAP;
+                    col[i].y = Math.max(top, Math.min(col[i].y, lim));
+                }
+            });
+            /** @type {function(string):string} échappement XML */
+            const esc = function (t) { return String(t).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); };
+            /** @type {string[]} fragments SVG */
+            const out = [];
+            items.forEach(function (it) {
+                /** @type {Callout} étiquette */
+                const c = it.c;
+                /** @type {string} couleur d'accent */
+                const col = c.color || self.opts.lineColor;
+                /** @type {number} coin haut-gauche de la boîte */
+                const x = it.side < 0 ? L + ins.side : -L - ins.side - BW, y = it.y;
+                /** @type {number} point d'arrivée de la flèche (milieu du bord intérieur de la boîte) */
+                const ex = it.side < 0 ? x + BW : x, ey = y + BH / 2;
+                /** @type {number} coude de la flèche, juste avant la boîte */
+                const kx = ex - it.side * 16;
+                /** @type {string} pointe de flèche orientée vers la boîte */
+                const head = (ex - it.side * 6).toFixed(1) + ',' + (ey - 3.5).toFixed(1) + ' ' + ex.toFixed(1) + ',' + ey.toFixed(1) + ' ' +
+                    (ex - it.side * 6).toFixed(1) + ',' + (ey + 3.5).toFixed(1);
+                out.push('<g data-cid="' + esc(c.id) + '" style="cursor:pointer">');
+                // Flèche : de la pièce au coude, puis horizontale jusqu'à la boîte
+                out.push('<polyline fill="none" stroke="' + col + '" stroke-opacity="0.75" stroke-width="1" points="' +
+                    it.a[0].toFixed(1) + ',' + it.a[1].toFixed(1) + ' ' + kx.toFixed(1) + ',' + ey.toFixed(1) + ' ' + ex.toFixed(1) + ',' + ey.toFixed(1) + '"/>');
+                out.push('<polyline fill="none" stroke="' + col + '" stroke-width="1.2" points="' + head + '"/>');
+                out.push('<circle cx="' + it.a[0].toFixed(1) + '" cy="' + it.a[1].toFixed(1) + '" r="2.6" fill="' + col + '"/>');
+                out.push('<circle cx="' + it.a[0].toFixed(1) + '" cy="' + it.a[1].toFixed(1) + '" r="6" fill="none" stroke="' + col + '" stroke-opacity="0.45"/>');
+                // Boîte à coins coupés
+                out.push('<path d="M' + (x + 8) + ',' + y + 'H' + (x + BW) + 'V' + (y + BH - 8) + 'L' + (x + BW - 8) + ',' + (y + BH) + 'H' + x + 'V' + (y + 8) + 'Z" ' +
+                    'fill="rgba(3,14,24,0.84)" stroke="' + col + '" stroke-opacity="0.7"/>');
+                out.push('<text x="' + (x + 9) + '" y="' + (y + 13) + '" font-size="9" letter-spacing="1.5" fill="' + col + '">' + esc(c.title) + '</text>');
+                out.push('<text x="' + (x + 9) + '" y="' + (y + 31) + '" font-size="16" fill="#ffffff">' + esc(c.value) +
+                    (c.unit ? '<tspan font-size="10" fill="' + self.opts.textColor + '" dx="3">' + esc(c.unit) + '</tspan>' : '') + '</text>');
+                if (typeof c.frac === 'number' && isFinite(c.frac)) {
+                    // Jauge en 14 segments
+                    /** @type {number} segments allumés */
+                    const on = Math.round(Math.max(0, Math.min(1, c.frac)) * 14);
+                    /** @type {number} largeur d'un segment */
+                    const sw = (BW - 18) / 14;
+                    for (let k = 0; k < 14; k++) {
+                        out.push('<rect x="' + (x + 9 + k * sw).toFixed(1) + '" y="' + (y + 36) + '" width="' + (sw - 1.5).toFixed(1) + '" height="3" fill="' +
+                            (k < on ? col : 'rgba(255,255,255,0.13)') + '"/>');
+                    }
+                }
+                if (c.sub) out.push('<text x="' + (x + 9) + '" y="' + (y + 48) + '" font-size="9" fill="' + self.opts.textColor + '" fill-opacity="0.8">' + esc(c.sub) + '</text>');
+                out.push('</g>');
+            });
+            this.gCallouts.innerHTML = out.join('');
         }
     }
 

@@ -115,18 +115,22 @@
      * État de l'application.
      * @type {{data:CockpitData|null, viewer:DavisISS3D|null, deck:SlideDeck|null, compass:Object|null, holo:HoloSpiral|null,
      *         comp:string|null, keys:string[], custom:boolean, period:string, byComp:Object<string,string[]>,
-     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean, listSig:string, focus:string|null}}
+     *         series:Map<string,Promise<Series>>, lastValues:Object<string,number>, info:Object|null, mute:boolean, listSig:string, focus:string|null,
+     *         ranges:Object<string,number[]>, dash:Object|null, dashGen:number}}
      *  holo = fenêtre holographique de la spirale 3D des archives ;
      *  comp = composant sélectionné (null = vue d'ensemble, 'custom' = sélection libre) ; keys = capteurs analysés ;
      *  byComp = capteurs de chaque composant ; series = cache des séries chargées ; lastValues = valeurs affichées (animations) ;
      *  mute = vrai pendant une sélection 3D faite par programme (rappel onSelect ignoré) ;
      *  listSig = signature (clés triées) des capteurs affichés dans la liste ;
-     *  focus = capteur choisi dans la liste (sa courbe s'affiche d'abord, la carte thermique le montre)
+     *  focus = capteur choisi dans la liste (sa courbe s'affiche d'abord, la carte thermique le montre) ;
+     *  ranges = minimum / maximum de chaque capteur sur la période (clé "capteur|période") ;
+     *  dash = tableau de doubles jauges affiché en vue d'ensemble (null sinon) ; dashGen = génération de son chargement
      */
     const S = {
         data: null, viewer: null, deck: null, compass: null, holo: null,
         comp: null, keys: [], custom: false, period: '7j', byComp: {},
-        series: new Map(), lastValues: {}, info: null, mute: false, listSig: '', focus: null
+        series: new Map(), lastValues: {}, info: null, mute: false, listSig: '', focus: null,
+        ranges: {}, dash: null, dashGen: 0
     };
 
     /**
@@ -375,8 +379,18 @@
     /** Crée la visionneuse 3D et la relie aux sélections. @returns {void} */
     function initViewer() {
         S.viewer = new DavisISS3D($('cp-iss'), {
-            mode: 'wire', explode: 1, autoRotate: true, focusZoom: true, baseZoom: 1.7,   // filaire par défaut (bouton FILAIRE allumé)
+            mode: 'wire', explode: 1, autoRotate: true, focusZoom: true, baseZoom: 0.65,   // filaire par défaut (bouton FILAIRE allumé) ; zoom réduit pour laisser la place aux étiquettes de valeurs
             lineColor: '#35d6ff', highlightColor: '#ffb347', bgColor: '#050b12', textColor: '#6fd8ff',
+            // Étiquettes de valeurs : hors du bloc « CIBLE » (haut) et des boutons + bandeau (bas)
+            calloutInsets: { top: 70, bottom: 76, side: 12 },
+            onCallout: function (id) {
+                /** @type {Object|undefined} étiquette cliquée */
+                const c = CALLOUTS.find(function (x) { return x.comp === id; });
+                if (!c) return;
+                /** @type {string|null} capteur principal de l'étiquette */
+                const k = pickKey(c.main);
+                selectComponent(c.comp, false, k && S.data.hasHistory(k) ? k : null);
+            },
             onHover: function (part) {
                 $('cp-hover').textContent = part ? '▸ ' + part.name : '—';
                 /** @type {Component|null} composant survolé */
@@ -414,7 +428,7 @@
             S.viewer.setWind(ms, sn['direction:Wind'] && typeof sn['direction:Wind'].Value === 'number' ? sn['direction:Wind'].Value : 0);
         }
         /** @type {string|undefined} capteur d'intensité de pluie s'il existe */
-        const rr = Object.keys(sn).find(function (k) { return /^rain:rainRate/i.test(k); });
+        const rr = Object.keys(sn).find(function (k) { return /^(rain:)?rainRate$/i.test(k); });
         S.viewer.setRainRate(rr ? num(rr) || 0 : 0);
     }
 
@@ -426,6 +440,261 @@
         $('cp-yaw').textContent = String(Math.round(yaw)).padStart(3, '0') + '°';
         $('cp-pitch').textContent = (S.viewer.pitch * 180 / Math.PI).toFixed(0) + '°';
         $('cp-zoom').textContent = '×' + S.viewer.zoom.toFixed(1);
+    }
+
+    // =================================================================
+    //  VUE D'ENSEMBLE : DOUBLES JAUGES + ÉTIQUETTES DE VALEURS SUR LA 3D
+    // =================================================================
+
+    /**
+     * @typedef {Object} DashGroup
+     * Carte du tableau par défaut : une grandeur, deux capteurs liés.
+     * @property {string} id     identifiant
+     * @property {string} title  titre de la carte
+     * @property {string} icon   icône (voir CockpitDash.ICONS)
+     * @property {number[]} [domain] échelle imposée (ex. 0..100 % pour l'humidité)
+     * @property {{keys:string[], label:string}[]} arcs capteurs : clés candidates (la 1re présente l'emporte) et libellé
+     */
+
+    /** @type {DashGroup[]} cartes du tableau par défaut (les capteurs restants sont ajoutés par composant, deux à deux) */
+    const DASH = [
+        { id: 'temp', title: 'Température', icon: 'thermo', arcs: [{ keys: ['temperature:outTemp', 'outTemp'], label: 'Extérieure' }, { keys: ['temperature:inTemp', 'inTemp'], label: 'Intérieure' }] },
+        { id: 'hum', title: 'Humidité', icon: 'drop', domain: [0, 100], arcs: [{ keys: ['humidity:outHumidity', 'outHumidity'], label: 'Extérieure' }, { keys: ['humidity:inHumidity', 'inHumidity'], label: 'Intérieure' }] },
+        { id: 'sun', title: 'Soleil', icon: 'sun', arcs: [{ keys: ['irradiance:solar', 'solar'], label: 'Irradiance' }, { keys: ['uv:UV', 'UV'], label: 'UV' }] },
+        { id: 'wind', title: 'Vent', icon: 'wind', arcs: [{ keys: ['speed:Wind', 'windSpeed'], label: 'Moyen' }, { keys: ['speed:Gust', 'windGust10Min'], label: 'Rafale' }] },
+        { id: 'rain', title: 'Pluie', icon: 'rain', arcs: [{ keys: ['dayRain'], label: 'Aujourd\'hui' }, { keys: ['rainRate'], label: 'Intensité' }] },
+        { id: 'console', title: 'Console', icon: 'gauge', arcs: [{ keys: ['pressure:barometer', 'barometer'], label: 'Pression' }, { keys: ['battery'], label: 'Batterie' }] },
+        { id: 'soil', title: 'Sol', icon: 'plant', arcs: [{ keys: ['soilMoisture:soilMoisture'], label: 'Humidité' }, { keys: ['temperature:soilTemp'], label: 'Température' }] },
+        { id: 'feel', title: 'Ressenti', icon: 'flame', arcs: [{ keys: ['temperature:THSW_calc', 'THSW'], label: 'THSW' }, { keys: ['dewPoint'], label: 'Point de rosée' }] },
+        { id: 'pv', title: 'Panneau solaire', icon: 'panel', arcs: [{ keys: ['irradiance:PowerPannelByTemp_calc'], label: 'Réel' }, { keys: ['irradiance:PerfecPannel_calc'], label: 'Idéal' }] },
+        { id: 'et', title: 'Évapotranspiration', icon: 'vapor', arcs: [{ keys: ['dayET'], label: 'Aujourd\'hui' }, { keys: ['monthET'], label: 'Ce mois' }] },
+        { id: 'sunmax', title: 'Soleil · maximums', icon: 'sun', arcs: [{ keys: ['irradiance:solarMax'], label: 'Irradiance max' }, { keys: ['uv:UVMax'], label: 'UV max' }] },
+        { id: 'pluvio', title: 'Pluviomètre', icon: 'rain', arcs: [{ keys: ['rain:rainFall'], label: 'Pluie' }, { keys: ['rain:ET'], label: 'ET' }] },
+        { id: 'air', title: 'Air', icon: 'air', arcs: [{ keys: ['density:AirWater_calc'], label: 'Masse d\'eau' }] }
+    ];
+
+    /** @type {Object<string,string>} icône des cartes ajoutées automatiquement, selon la famille de mesure */
+    const DASH_ICON = { temperature: 'thermo', humidity: 'drop', irradiance: 'sun', uv: 'sun', speed: 'wind', rain: 'rain', pressure: 'gauge', density: 'air', soilMoisture: 'plant' };
+
+    /** @type {string[]} couleurs des arcs : extérieur (1er capteur), intérieur (2e) */
+    const DASH_COLORS = ['#00e5ff', '#ffb347'];
+
+    /**
+     * @typedef {Object} CalloutDef
+     * Étiquette de valeur sur la 3D, accrochée à la pièce d'un composant.
+     * @property {string} comp  composant (clic = sa sélection)
+     * @property {string} part  pièce 3D d'où part la flèche
+     * @property {string} title titre de la boîte
+     * @property {string[]} main capteur principal (clés candidates)
+     * @property {{keys:string[], label:string}[]} sub capteurs de la ligne secondaire
+     * @property {string} color couleur d'accent
+     */
+
+    /** @type {CalloutDef[]} étiquettes de valeurs de la 3D */
+    const CALLOUTS = [
+        { comp: 'anemometre', part: 'tete', title: 'VENT', main: ['speed:Wind', 'windSpeed'], sub: [{ keys: ['speed:Gust'], label: 'rafale' }], color: '#35d6ff' },
+        { comp: 'sht31', part: 'sht31', title: 'EXTÉRIEUR', main: ['temperature:outTemp', 'outTemp'], sub: [{ keys: ['humidity:outHumidity', 'outHumidity'], label: 'HR' }], color: '#00e5ff' },
+        { comp: 'pluviometre', part: 'augets', title: 'PLUIE DU JOUR', main: ['dayRain'], sub: [{ keys: ['rainRate'], label: 'intensité' }], color: '#4da3ff' },
+        { comp: 'pyranometre', part: 'pyranometre', title: 'RAYONNEMENT', main: ['irradiance:solar', 'solar'], sub: [{ keys: ['irradiance:solarMax'], label: 'max' }], color: '#ffb347' },
+        { comp: 'uv', part: 'uv', title: 'UV', main: ['uv:UV', 'UV'], sub: [{ keys: ['uv:UVMax'], label: 'max' }], color: '#ff2fa8' },
+        { comp: 'console', part: 'console', title: 'CONSOLE', main: ['pressure:barometer', 'barometer'], sub: [{ keys: ['temperature:inTemp', 'inTemp'], label: 'int' }, { keys: ['battery'], label: 'batt' }], color: '#39ff14' },
+        { comp: 'sol', part: 'capsule-sol', title: 'SOL', main: ['soilMoisture:soilMoisture'], sub: [{ keys: ['temperature:soilTemp'], label: 'T' }], color: '#c8a35a' }
+    ];
+
+    /**
+     * Échelles par défaut, selon l'unité, quand la période n'apporte pas de minimum / maximum
+     * (capteurs sans historique : cumul du jour, batterie…).
+     * @type {Object<string,number[]>} unité (minuscules) → [bas, haut]
+     */
+    const UNIT_RANGES = {
+        '°c': [-10, 40], '°f': [14, 104], '%': [0, 100], 'hpa': [980, 1040], 'mbar': [980, 1040], 'inhg': [28.9, 30.7],
+        'km/h': [0, 60], 'm/s': [0, 17], 'mph': [0, 40], 'kn': [0, 32], 'mm': [0, 30], 'mm/h': [0, 30], 'in': [0, 1.2],
+        'w/m²': [0, 1100], 'v': [3, 5.5], 'cb': [0, 200], 'index': [0, 11]
+    };
+
+    /**
+     * Première clé candidate présente avec une valeur numérique.
+     * @param {string[]} keys clés candidates @returns {string|null}
+     */
+    function pickKey(keys) {
+        return keys.find(function (k) { const r = S.data.reading(k); return r && typeof r.value === 'number' && isFinite(r.value); }) || null;
+    }
+
+    /**
+     * Échelle d'un ou plusieurs capteurs : minimum / maximum de la période (S.ranges) et valeurs actuelles,
+     * élargis de 5 % et arrondis ; à défaut, échelle par défaut de l'unité.
+     * @param {string[]} keys capteurs partageant l'échelle @param {number[]} [fixed] échelle imposée
+     * @returns {number[]} [bas, haut]
+     */
+    function scaleOf(keys, fixed) {
+        if (fixed) return fixed.slice();
+        /** @type {number[]} valeurs connues : extrêmes de la période + valeurs actuelles */
+        const vals = [];
+        /** @type {boolean} au moins une plage de période connue */
+        let hasRange = false;
+        keys.forEach(function (k) {
+            /** @type {number[]|undefined} plage de la période */
+            const rg = S.ranges[k + '|' + S.period];
+            if (rg) { vals.push(rg[0], rg[1]); hasRange = true; }
+            /** @type {Object|null} lecture */
+            const r = S.data.reading(k);
+            if (r && typeof r.value === 'number') vals.push(r.value);
+        });
+        /** @type {Object|null} lecture du 1er capteur (unité) */
+        const r0 = S.data.reading(keys[0]);
+        /** @type {number[]|undefined} échelle par défaut de l'unité */
+        const def = r0 && UNIT_RANGES[String(r0.unit || '').toLowerCase()];
+        if (!hasRange && def) vals.push(def[0], def[1]);
+        if (!vals.length) return [0, 1];
+        /** @type {number} bornes brutes */
+        let lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+        if (lo >= 0 && hi > 0 && lo < hi * 0.25) lo = 0;                 // grandeurs positives : départ à 0
+        if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+        /** @type {number} marge de 5 % */
+        const pad = (hi - lo) * 0.05;
+        return d3.scaleLinear().domain([lo > 0 && lo - pad < 0 ? 0 : lo - pad, hi + pad]).nice(4).domain();
+    }
+
+    /**
+     * Cartes du tableau : groupes définis (DASH), puis capteurs restants regroupés deux à deux par composant.
+     * @returns {DashCard[]}
+     */
+    function dashCards() {
+        /** @type {Object} période */
+        const P = PERIODS[S.period];
+        /** @type {Object<string,boolean>} capteurs déjà placés */
+        const used = {};
+        /** @type {{id:string,title:string,icon:string,domain:(number[]|undefined),arcs:{key:string,label:string}[]}[]} cartes à construire */
+        const specs = [];
+        DASH.forEach(function (g) {
+            /** @type {{key:string,label:string}[]} capteurs présents */
+            const arcs = g.arcs.map(function (a) { const k = pickKey(a.keys); return k ? { key: k, label: a.label } : null; }).filter(Boolean);
+            g.arcs.forEach(function (a) { a.keys.forEach(function (k) { used[k] = true; }); });
+            if (arcs.length) specs.push({ id: g.id, title: g.title, icon: g.icon, domain: g.domain, arcs: arcs });
+        });
+        // Capteurs restants : mesures « famille:capteur » numériques avec historique (les clés sans « : » sont
+        // des doublons de la trame console), deux par carte et par composant
+        COMPONENTS.forEach(function (c) {
+            /** @type {string[]} capteurs restants du composant */
+            const left = (S.byComp[c.id] || []).filter(function (k) { return !used[k] && k.indexOf(':') > 0 && S.data.hasHistory(k) && pickKey([k]); });
+            for (let i = 0; i < left.length; i += 2) {
+                /** @type {string[]} paire */
+                const pair = left.slice(i, i + 2);
+                specs.push({
+                    id: 'auto-' + pair.join('+'), title: c.name, icon: DASH_ICON[pair[0].split(':')[0]] || 'star',
+                    arcs: pair.map(function (k) { const r = S.data.reading(k); return { key: k, label: r ? r.label : k }; })
+                });
+            }
+        });
+        return specs.map(function (sp) {
+            /** @type {Object[]} lectures */
+            const reads = sp.arcs.map(function (a) { return S.data.reading(a.key); });
+            /** @type {boolean} même unité : une seule échelle pour les deux arcs */
+            const shared = sp.arcs.length === 2 && reads[0].unit === reads[1].unit;
+            /** @type {number[]} échelle commune */
+            const common = shared ? scaleOf(sp.arcs.map(function (a) { return a.key; }), sp.domain) : null;
+            return {
+                id: sp.id, title: sp.title, icon: sp.icon, period: P.label,
+                arcs: sp.arcs.map(function (a, i) {
+                    /** @type {number[]} échelle de l'arc */
+                    const sc = common || scaleOf([a.key], sp.domain);
+                    /** @type {number[]|undefined} plage de la période */
+                    const rg = S.ranges[a.key + '|' + S.period];
+                    return {
+                        key: a.key, label: a.label, value: reads[i].value, text: txt(reads[i].value),
+                        unit: reads[i].unit === 'cardinal' ? '' : reads[i].unit,
+                        lo: sc[0], hi: sc[1], rlo: rg ? rg[0] : null, rhi: rg ? rg[1] : null, color: DASH_COLORS[i]
+                    };
+                })
+            };
+        });
+    }
+
+    /**
+     * Charge le minimum / maximum sur la période de chaque capteur à historique (séries déjà en cache le plus souvent).
+     * Les points futurs (prévisions) sont exclus ; les séries journalières apportent leurs min / max du jour.
+     * @param {string[]} keys capteurs @returns {Promise<void>}
+     */
+    async function loadRanges(keys) {
+        /** @type {Object} période */
+        const P = PERIODS[S.period];
+        /** @type {number} bornes de la période (ms) */
+        const t0 = Date.now() - P.ms, t1 = Date.now();
+        await Promise.all(keys.filter(function (k) { return S.data.hasHistory(k); }).map(function (k) {
+            return getSeries(k).then(function (s) {
+                /** @type {Object[]} points de la période */
+                const pts = s.points.filter(function (p) { return p.date >= t0 && p.date <= t1; });
+                if (!pts.length) return;
+                S.ranges[k + '|' + S.period] = [
+                    d3.min(pts, function (p) { return p.lo !== undefined ? p.lo : p.value; }),
+                    d3.max(pts, function (p) { return p.hi !== undefined ? p.hi : p.value; })
+                ];
+            }).catch(function () { /* capteur sans série : échelle par défaut */ });
+        }));
+    }
+
+    /**
+     * Affiche le tableau de doubles jauges à la place du pont de slides (vue d'ensemble).
+     * @returns {Promise<void>}
+     */
+    async function showDash() {
+        /** @type {number} génération de cet affichage (une sélection entre-temps l'annule) */
+        const gen = ++S.dashGen;
+        /** @type {HTMLElement} zone du tableau */
+        const el = $('cp-dash');
+        $('cp-deck').classList.add('dash-mode');
+        S.deck.setSlides([]);
+        if (!S.dash) el.innerHTML = '<div class="cp-loading"><i></i><span>ACQUISITION</span></div>';
+        /** @type {DashCard[]} cartes (échelles provisoires) */
+        let cards = dashCards();
+        await loadRanges([].concat.apply([], cards.map(function (c) { return c.arcs.map(function (a) { return a.key; }); })));
+        if (gen !== S.dashGen || S.comp !== null) return;
+        cards = dashCards();
+        S.dash = CockpitDash.build(el, cards, function (key) {
+            /** @type {Component} composant du capteur cliqué */
+            const c = compOfKey(key);
+            selectComponent(c.id, false, S.data.hasHistory(key) ? key : null);
+        });
+        S.dash.play();
+        feedCallouts();
+    }
+
+    /** Revient au pont de slides (une sélection est active). @returns {void} */
+    function hideDash() {
+        S.dashGen++;
+        S.dash = null;
+        $('cp-deck').classList.remove('dash-mode');
+    }
+
+    /**
+     * Étiquettes de valeurs de la 3D : une par composant présent, avec la jauge de sa valeur principale
+     * (position dans l'échelle de la période, comme sur le tableau).
+     * @returns {void}
+     */
+    function feedCallouts() {
+        if (!S.viewer || !S.data.sensors) return;
+        S.viewer.setCallouts(CALLOUTS.map(function (c) {
+            /** @type {string|null} capteur principal */
+            const k = pickKey(c.main);
+            if (!k) return null;
+            /** @type {Object} lecture */
+            const r = S.data.reading(k);
+            /** @type {number[]} échelle */
+            const sc = scaleOf([k]);
+            /** @type {string[]} ligne secondaire */
+            const sub = c.sub.map(function (s) {
+                /** @type {string|null} capteur */
+                const sk = pickKey(s.keys);
+                if (!sk) return '';
+                /** @type {Object} lecture */
+                const sr = S.data.reading(sk);
+                return s.label + ' ' + txt(sr.value) + (sr.unit && sr.unit !== 'cardinal' ? ' ' + sr.unit : '');
+            }).filter(Boolean);
+            return {
+                id: c.comp, part: c.part, title: c.title, value: txt(r.value), unit: r.unit === 'cardinal' ? '' : r.unit,
+                sub: sub.join(' · '), frac: (r.value - sc[0]) / ((sc[1] - sc[0]) || 1), color: c.color
+            };
+        }).filter(Boolean));
     }
 
     // =================================================================
@@ -508,6 +777,9 @@
      * @returns {void}
      */
     function buildSlides(keepId) {
+        // Vue d'ensemble : le tableau de doubles jauges occupe toute la zone d'analyse
+        if (S.comp === null) { showDash(); return; }
+        hideDash();
         /** @type {Object} période */
         const P = PERIODS[S.period];
         /** @type {string[]} capteurs à historique numérique */
@@ -730,6 +1002,8 @@
         renderTicker();
         feedViewer();
         updateWind();
+        feedCallouts();
+        if (S.dash) S.dash.update(dashCards());
         if (!first) renderCard();
         /** @type {Date|null} date de la mesure la plus récente */
         const last = Object.keys(sn).reduce(function (m, k) {

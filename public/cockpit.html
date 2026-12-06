@@ -27,6 +27,7 @@
     <script src="js/cockpit/cockpitCharts.js"></script>
     <script src="js/cockpit/cockpitDeck.js"></script>
     <script src="js/cockpit/cockpitHolo.js"></script>
+    <script src="js/cockpit/cockpitDash.js"></script>
     <script src="js/cockpit/cockpit.js"></script>
 </head>
 
@@ -102,7 +103,7 @@
                 <div class="cp-ticker"><div class="cp-ticker-track" id="cp-ticker-track"></div></div>
             </section>
 
-            <section class="cp-deck cp-panel" style="--d:3">
+            <section class="cp-deck cp-panel" id="cp-deck" style="--d:3">
                 <div class="cp-deck-head">
                     <div class="cp-panel-title">ANALYSE · <span id="cp-deck-title">VUE D'ENSEMBLE</span></div>
                     <div class="cp-periods">
@@ -116,6 +117,8 @@
                 </div>
                 <div class="cp-stage" id="cp-stage"></div>
                 <nav class="cp-nav" id="cp-nav" aria-label="Slides"></nav>
+                <!-- Vue d'ensemble : doubles jauges sur toute la zone (remplace les slides tant que rien n'est sélectionné) -->
+                <div class="cp-dash" id="cp-dash"></div>
             </section>
         </main>
 
